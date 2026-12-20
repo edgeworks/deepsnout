@@ -16,3 +16,6 @@ htmlcov/
 *.crt
 dist/
 build/
+
+deepsnout-backlog*.json
+*.dump

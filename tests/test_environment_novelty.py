@@ -88,7 +88,7 @@ def test_insufficient_fleet_or_local_history_stays_uncertain(db):
     assert findings(db) == []
 
 
-def test_one_application_rarety_finding_for_multiple_new_contexts(db):
+def test_same_name_different_parent_stays_separate(db):
     seed_fleet(db)
     ingest(db, baseline("subject"), clock=CLOCK)
     records = [
@@ -99,8 +99,8 @@ def test_one_application_rarety_finding_for_multiple_new_contexts(db):
             ParentImage=r"C:\Program Files\Office\winword.exe"),
     ]
     ingest(db, records, clock=CLOCK)
-    assert len(findings(db)) == 1
-    assert findings(db)[0].occurrences == 2
+    assert len(findings(db)) == 2
+    assert all(f.occurrences == 1 for f in findings(db))
 
 
 def test_behavioral_discovery_respects_policy_switch(db):

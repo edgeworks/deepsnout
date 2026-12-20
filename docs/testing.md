@@ -1,4 +1,35 @@
-# Verification report - 0.1.0a29
+# Verification report - 0.1.0a33
+
+## Live binary review and isolated promotion shadow
+
+Synthetic tests cover migration from a v4-shaped findings table, distinct launch
+contexts, retained evidence, stale previews, role and CSRF checks, explicit
+approval expiry and revocation, historical lookups, workflow recurrence, shadow
+failure isolation and counts-only exports. A local synthetic SQLite upgrade of
+12,479 findings preserved every row and produced 5,258 review cards for that
+constructed distribution. Production impact and detection recall remain unverified.
+Use the [upgrade guide](binary-review.md) before deploying.
+
+## Backlog report v2 (0.1.0a32)
+
+Synthetic tests cover group ranks, changes in binary context, residual counts,
+grouping order, same-time arrivals, decision availability, prior-day warmup,
+out-of-order event timestamps, window boundaries and missing evidence. An
+additional synthetic SQLite CLI check used 12,479 open findings with 7,237
+members of 16 deliberately constructed renamed groups. The analyzer reported
+7,221 fewer reviews for renamed binaries. This checks accounting only. No
+production findings were used. See [the export guide](backlog-analysis.md).
+
+## Counts-only backlog analysis (0.1.0a31)
+
+The command uses a separate read-only connection. Synthetic tests cover the
+read-only setting, statement types, failure without bootstrap, scan overflow,
+demo exclusion, retained closed findings, earlier expected decisions, family
+coverage beyond the first 30, grouping overlap, protected rows, time boundaries
+and exclusion of private evidence from the JSON. A synthetic SQLite CLI run
+accounted for 12,312 open findings across 1,632 hosts. This measures neither
+production precision nor the effect of grouping on missed incidents.
+See [Backlog analysis](backlog-analysis.md) for assumptions and limitations.
 
 ## Batch-failure diagnostics in Operations (0.1.0a29)
 

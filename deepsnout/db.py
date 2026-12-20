@@ -208,6 +208,8 @@ class Finding(Base):
     __tablename__ = "findings"
     id = Column(String(32), primary_key=True, default=uid)
     active_key = Column(String(64), nullable=True, unique=True)
+    binary_key = Column(String(64), nullable=True)
+    __table_args__ = (Index("ix_findings_binary_key", "binary_key", "first_seen"),)
     host_id = Column(String(32), ForeignKey("hosts.id"), nullable=False, index=True)
     detector = Column(String(32), nullable=False)
     context = Column(String(64), nullable=False, index=True)
@@ -221,6 +223,16 @@ class Finding(Base):
     closed = Column(Float, nullable=True)
     occurrences = Column(Integer, nullable=False, default=1)
     evidence = Column(JSON, nullable=False)
+
+
+class BinaryApproval(Base):
+    __tablename__ = "binary_approvals"
+    key = Column(String(64), primary_key=True)
+    owner = Column(String(80), nullable=False)
+    reason = Column(String(500), nullable=False)
+    created = Column(Float, nullable=False)
+    expires = Column(Float, nullable=False, index=True)
+    scope = Column(JSON, nullable=False)
 
 
 class Expectation(Base):
@@ -261,7 +273,7 @@ def make_engine(config):
     return engine
 
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 
 def migrate_v2(engine, recover_interrupted=False):
@@ -275,7 +287,7 @@ def migrate_v2(engine, recover_interrupted=False):
             raise RuntimeError("No existing database schema; run deepsnout init")
         version = conn.execute(
             select(State.value).where(State.key == "schema_version")).scalar_one_or_none()
-        if version in (2, 3, 4):
+        if version in (2, 3, 4, 5):
             return "Schema is already v" + str(version)
         if version != 1:
             raise RuntimeError("Expected existing schema v1; refusing unknown version")
@@ -334,7 +346,7 @@ def migrate_v3(engine):
             raise RuntimeError("No database; run deepsnout init")
         version = conn.execute(
             select(State.value).where(State.key == "schema_version")).scalar_one_or_none()
-        if version in (3, 4):
+        if version in (3, 4, 5):
             return "Schema is already v" + str(version)
         if version != 2:
             raise RuntimeError("Expected schema v2; upgrade v1 to v2 first")
@@ -380,8 +392,8 @@ def migrate_v4(engine):
             raise RuntimeError("No DeepSnout schema; run deepsnout init")
         version = conn.execute(
             select(State.value).where(State.key == "schema_version")).scalar_one_or_none()
-        if version == 4:
-            return "Schema is already v4"
+        if version in (4, 5):
+            return "Schema is already v" + str(version)
         if version != 3:
             raise RuntimeError("Expected schema v3; run earlier migrations first")
 
@@ -431,13 +443,57 @@ def migrate_v4(engine):
     return "Migrated schema v3 to v4"
 
 
+def migrate_v5(engine):
+    """Offline additive migration. Never rewrite old evidence, dispositions or cursors."""
+    from .binary_review import binary_key
+
+    with engine.begin() as conn:
+        if conn.dialect.name == "postgresql":
+            for key in (174220601, 174220602, 174220603, 174220611,
+                        174220612, 174220614, 174220618):
+                if not conn.scalar(text("SELECT pg_try_advisory_xact_lock(:k)"), {"k": key}):
+                    raise RuntimeError("Stop all workers before migration")
+            conn.exec_driver_sql("SET LOCAL lock_timeout = '10s'")
+            conn.exec_driver_sql("LOCK TABLE findings IN ACCESS EXCLUSIVE MODE")
+        elif conn.dialect.name == "sqlite":
+            conn.exec_driver_sql("BEGIN IMMEDIATE")
+        version = conn.scalar(select(State.value).where(State.key == "schema_version"))
+        if version == 5:
+            return "Schema is already v5"
+        if version != 4:
+            raise RuntimeError("Expected schema v4. Run earlier migrations first.")
+        if "binary_key" not in {c["name"] for c in inspect(conn).get_columns("findings")}:
+            conn.exec_driver_sql("ALTER TABLE findings ADD COLUMN binary_key VARCHAR(64)")
+        BinaryApproval.__table__.create(conn, checkfirst=True)
+        cursor = ""
+        changed = 0
+        while True:
+            rows = conn.execute(select(Finding.id, Host.namespace, Finding.evidence)
+                .join(Host, Finding.host_id == Host.id)
+                .where(Finding.detector == "DS-BEH-001", Finding.priority == "review",
+                       Finding.id > cursor).order_by(Finding.id).limit(500)).all()
+            if not rows:
+                break
+            cursor = rows[-1].id
+            values = [{"fid": r.id, "sig": key} for r in rows
+                      if (key := binary_key(r.namespace, r.evidence))]
+            if values:
+                conn.execute(text("UPDATE findings SET binary_key=:sig WHERE id=:fid"), values)
+                changed += len(values)
+        for index in Finding.__table__.indexes:
+            if index.name == "ix_findings_binary_key":
+                index.create(conn, checkfirst=True)
+        conn.execute(update(State).where(State.key == "schema_version").values(value=5))
+    return f"Migrated schema v4 to v5. Indexed {changed} eligible findings."
+
+
 def initialize(engine):
     # Check the deployed schema BEFORE creating new tables on an existing DB.
     if inspect(engine).has_table("state"):
         with sessionmaker(engine).begin() as db:
             version = db.get(State, "schema_version")
             if not version or version.value != SCHEMA_VERSION:
-                migrations = {1: "migrate-v2", 2: "migrate-v3", 3: "migrate-v4"}
+                migrations = {1: "migrate-v2", 2: "migrate-v3", 3: "migrate-v4", 4: "migrate-v5"}
                 migration = migrations.get(version.value) if version else "init"
                 if not migration:
                     raise RuntimeError("Unknown DeepSnout schema version")

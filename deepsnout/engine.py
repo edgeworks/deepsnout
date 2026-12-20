@@ -15,10 +15,12 @@ from .features import Diversity, service_group
 from .peer_groups import peer_group_suppression_allowed
 from .environment_novelty import environment_novelty
 from .finding_quality import matching_family_expectation
+from .binary_review import binary_key, active_approval
+from .db import BinaryApproval
 
 DAY = 86400
 WINDOW = 1800
-ENGINE_VERSION = "behavior-v2"
+ENGINE_VERSION = "behavior-v3"
 SCRIPT_APPS = {"powershell.exe", "pwsh.exe", "mshta.exe", "regsvr32.exe", "cmd.exe",
                "cscript.exe", "wscript.exe", "rundll32.exe"}
 USER_LOCATIONS = {"temporary", "downloads", "user-profile", "network-share"}
@@ -74,28 +76,78 @@ def reference(db, host, context, app, ts, cfg):
             "confidence": "established" if observed >= cfg.minimum_days else "learning"}
 
 
+def _behavior_identity(original, evidence, priority):
+    """Refine the old filename identity without rewriting historical decisions."""
+    p = evidence.get("process", {})
+    return digest(original, p.get("sha256"), p.get("parent"), p.get("location"),
+                  evidence.get("flags"), priority,
+                  bool(evidence.get("reference", {}).get("historical_reference_incomplete")))
+
+
 def make_finding(db, host, detector, context, ts, title, summary, evidence, priority="review"):
+    key = None
+    original = context
+    if detector == "DS-BEH-001":
+        context = _behavior_identity(original, evidence, priority)
+        if priority == "review":
+            key = binary_key(host.namespace, evidence)
     active_key = digest(host.id, detector, context)
-    existing = db.scalar(select(Finding).where(Finding.active_key == active_key))
-    if existing:
+    legacy = digest(host.id, detector, original)
+    matches = db.scalars(select(Finding).where(Finding.active_key.in_([active_key, legacy]))
+                         .order_by(Finding.id).with_for_update()).all()
+    for existing in matches:
+        if existing.active_key != active_key and _behavior_identity(
+                original, existing.evidence, existing.priority) != context:
+            continue
         existing.last_seen = max(existing.last_seen, ts)
         existing.occurrences += 1
         return existing
-    # Only analyst-approved, time-limited family expectations can suppress
-    # future low-priority DS-BEH-001 discoveries. Group prevalence alone cannot.
-    if (detector == "DS-BEH-001" and priority != "high"
-            and matching_family_expectation(db, host.namespace, detector, evidence)):
-        return None
-    if detector in EXPECTABLE:
-        expectation = db.scalar(select(Expectation).where(
+
+    # Old filename expectations must not bless an unseen binary or changed context.
+    if key and matching_family_expectation(db, host.namespace, detector, evidence):
+        if db.scalar(select(Finding.id).where(
+                Finding.binary_key == key, Finding.state == "expected").limit(1)):
+            return None
+    if detector in EXPECTABLE and priority != "high":
+        contexts = db.scalars(select(Expectation.context).where(
             Expectation.host_id == host.id, Expectation.detector == detector,
-            Expectation.context == context, Expectation.revoked.is_(False),
-            Expectation.created <= now(), Expectation.expires > now()))
-        if expectation:
+            Expectation.context.in_([context, original]), Expectation.revoked.is_(False),
+            Expectation.created <= now(), Expectation.expires > now())).all()
+        if context in contexts:
+            return None
+        if original in contexts and key and db.scalar(select(Finding.id).where(
+                Finding.host_id == host.id, Finding.context == original,
+                Finding.binary_key == key, Finding.state == "expected").limit(1)):
             return None
     evidence = {**evidence, "normalizer": VERSION, "engine": ENGINE_VERSION,
                 "interpretation": "Investigation lead, not a verdict of compromise"}
-    finding = Finding(active_key=active_key, host_id=host.id, detector=detector,
+    stamp = now()
+    approval = active_approval(db, key, stamp)
+    if approval:
+        # Retain the original finding and repeat count in Expected. Never train a new
+        # analyst decision from an automatic match, or extend the approval's expiry.
+        previous = db.scalar(select(Finding).where(
+            Finding.host_id == host.id, Finding.context == context, Finding.binary_key == key,
+            Finding.state == "expected", Finding.created >= approval.created)
+            .order_by(Finding.created.desc()).limit(1).with_for_update())
+        if previous and previous.evidence.get("binary_approval") == approval.created:
+            previous.occurrences += 1
+            previous.last_seen = max(previous.last_seen, ts)
+            return previous
+        evidence["binary_approval"] = approval.created
+    if key:
+        # Learn from retained, strictly earlier observations, including reviewed findings.
+        # This context informs triage only. An observation cannot grant approval.
+        prior = db.execute(select(Finding.host_id, Finding.first_seen)
+            .where(Finding.binary_key == key, Finding.first_seen >= ts-28*DAY,
+                   Finding.first_seen < ts).order_by(Finding.first_seen.desc())
+            .limit(1)).first()
+        evidence["binary_history"] = {
+            "window_days": 28, "previous_event": prior.first_seen if prior else None,
+            "previous_on_same_host": prior.host_id == host.id if prior else None}
+    finding = Finding(active_key=None if approval else active_key, binary_key=key,
+        state="expected" if approval else "new", closed=stamp if approval else None,
+        host_id=host.id, detector=detector,
         context=context, title=title, summary=summary, priority=priority,
         first_seen=ts, last_seen=ts, evidence=evidence)
     db.add(finding)
@@ -503,6 +555,7 @@ def maintenance(db, clock=None):
         (Job, (Job.finished > 0) & (Job.finished < clock - 7 * DAY)),
         (LoginSession, LoginSession.expires < clock),
         (Finding, (Finding.closed.is_not(None)) & (Finding.closed < clock - cfg.closed_finding_days * DAY)),
+        (BinaryApproval, BinaryApproval.expires <= clock),
         (Expectation, Expectation.expires < clock - 365 * DAY), (Audit, Audit.created < clock - 365 * DAY)]
     counts = {}
     for model, predicate in operations:

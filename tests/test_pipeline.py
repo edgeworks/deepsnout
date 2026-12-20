@@ -29,8 +29,8 @@ def _stage(db, records, *, token="first", clock=CLOCK, namespace="synthetic"):
         namespace=namespace, cohort="unassigned", collected_clock=clock)
 
 
-def test_schema_version_four_on_fresh_database(db):
-    assert db.get(State, "schema_version").value == 4
+def test_schema_version_five_on_fresh_database(db):
+    assert db.get(State, "schema_version").value == 5
     assert count(db, StagedBatch) == 0
 
 
@@ -50,10 +50,12 @@ def test_explicit_v1_migration_is_safe_and_preserves_existing_data(engine):
     with pytest.raises(RuntimeError, match="migrate-v4"):
         initialize(engine)
     assert migrate_v4(engine) == "Migrated schema v3 to v4"
+    from deepsnout.db import migrate_v5
+    assert migrate_v5(engine).startswith("Migrated schema v4 to v5")
     initialize(engine)
-    assert migrate_v4(engine) == "Schema is already v4"
+    assert migrate_v4(engine) == "Schema is already v5"
     with transaction(engine) as db:
-        assert db.get(State, "schema_version").value == 4
+        assert db.get(State, "schema_version").value == 5
         assert db.get(Host, "survives-v2") is not None
         assert count(db, StagedBatch) == 0
 

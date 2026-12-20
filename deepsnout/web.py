@@ -13,7 +13,8 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
 from sqlalchemy import select, func, delete, or_
-from . import __version__
+from . import __version__, binary_review
+from .db import BinaryApproval
 from .config import Config, Policy
 from .db import (make_engine, initialize, transaction, User, LoginSession, Source,
                  Job, Host, Coverage, BehaviorDay, Finding, Expectation, Audit,
@@ -228,12 +229,19 @@ def create_app(config=None):
                 query = query.where(Finding.state == status)
             if q:
                 query = query.where(Host.name.ilike("%" + q[:100] + "%"))
-            total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
-            rows = db.execute(query.order_by((Finding.priority == "high").desc(), Finding.last_seen.desc()).offset((max(1, page)-1)*30).limit(30)).all()
+            page = max(1, page)
+            grouped = status == "open" and not q
+            if grouped:
+                total, rows = binary_review.inbox_groups(db, query, page)
+            else:
+                total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
+                rows = [(f, h, 1, 1, f.last_seen) for f, h in db.execute(query.order_by(
+                    (Finding.priority == "high").desc(), Finding.last_seen.desc(), Finding.id)
+                    .offset((page-1)*30).limit(30))]
             counts = {"open": db.scalar(select(func.count()).select_from(Finding).where(Finding.active_key.is_not(None))),
                 "endpoints": db.scalar(select(func.count()).select_from(Host)),
                 "sources": db.scalar(select(func.count()).select_from(Source).where(Source.enabled.is_(True)))}
-            return view(request, "inbox.html", user=user, rows=rows, counts=counts, total=total, status=status, q=q, page=max(1,page))
+            return view(request, "inbox.html", user=user, rows=rows, counts=counts, grouped=grouped, total=total, status=status, q=q, page=max(1,page))
 
     # This read-only view is intentionally before /findings/{finding_id}.
     # Starlette matches routes in definition order; otherwise "table" becomes an ID.
@@ -383,7 +391,11 @@ def create_app(config=None):
             raise ValueError("Select a valid state and add a short investigation note")
         with transaction(engine) as db:
             user = login_user(request, db, {"admin","analyst"})
-            f = found(db, Finding, finding_id)
+            f = db.get(Finding, finding_id, with_for_update=True)
+            if not f:
+                raise HTTPException(404, "Record not found")
+            if f.binary_key and state in ("investigating", "malicious"):
+                binary_review.revoke(db, f.binary_key, user.username)
             if state != "resolved":
                 key = digest(f.host_id,f.detector,f.context)
                 if db.scalar(select(Finding).where(Finding.active_key==key, Finding.id != f.id)):
@@ -485,6 +497,45 @@ def create_app(config=None):
             assign_host_group(db,host,value)
             audit(db,user.username,"endpoint.peer_group",host_id,value)
         return RedirectResponse("/endpoints/"+host_id,303)
+
+    @app.get("/binary-reviews")
+    def binary_overview(request: Request, page: int = 1):
+        with transaction(engine) as db:
+            user = login_user(request, db)
+            page = max(1, page)
+            rules = db.scalars(select(BinaryApproval).where(BinaryApproval.expires > now())
+                .order_by(BinaryApproval.expires).offset((page-1)*50).limit(51)).all()
+            shadow = db.get(State, "promotion_shadow")
+            return view(request, "binary_overview.html", user=user, rules=rules[:50],
+                        page=page, more=len(rules)>50, shadow=shadow.value if shadow else None)
+
+    @app.get("/binary-reviews/{key}")
+    def binary_detail(request: Request, key: str, page: int = 1):
+        with transaction(engine) as db:
+            user = login_user(request, db)
+            report = binary_review.review_page(db, key, max(1, page))
+            if not report:
+                raise HTTPException(404, "No open members on this page")
+            return view(request, "binary_review.html", user=user, **report)
+
+    @app.post("/binary-reviews/{key}/approve")
+    async def binary_approve(request: Request, key: str):
+        form = await form_data(request)
+        with transaction(engine) as db:
+            user = login_user(request, db, {"admin", "analyst"})
+            if form.get("confirm") != "MARK EXPECTED":
+                raise ValueError("Type MARK EXPECTED to confirm.")
+            binary_review.approve(db, key, str(form.get("token", "")), user.username,
+                                  str(form.get("reason", "")), int(str(form.get("days", "0"))))
+        return RedirectResponse("/", 303)
+
+    @app.post("/binary-reviews/{key}/revoke")
+    async def binary_revoke(request: Request, key: str):
+        await form_data(request)
+        with transaction(engine) as db:
+            user = login_user(request, db, {"admin", "analyst"})
+            binary_review.revoke(db, key, user.username)
+        return RedirectResponse("/binary-reviews", 303)
 
     @app.get("/finding-quality")
     def finding_quality_page(request: Request):
