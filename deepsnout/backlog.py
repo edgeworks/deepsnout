@@ -1,4 +1,5 @@
 """Offline workload estimates. Only fixed labels and aggregate counts leave this module."""
+from bisect import bisect_left
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,10 +13,12 @@ from .db import Finding, Host, now
 from .finding_quality import (
     MAX_VISIBLE_FAMILIES, MIN_FAMILY_FINDINGS, MIN_FAMILY_HOSTS, _candidate,
 )
-from .normalize import GUID
+from .normalize import GUID, command_features
 
 DAY = 86400
 DAYS = 30
+LOOKBACKS = (7, 14, 28)
+FLAG_KEYS = frozenset(command_features("", ""))
 MAX_ROWS = 100_000
 OPEN = ("new", "investigating", "malicious")
 CATEGORIES = ("rare_application", "rare_launch_relationship")
@@ -44,6 +47,8 @@ class Lead:
     reason: str
     peer_match: bool
     partial: bool
+    arrival_eligible: bool
+    flags_known: bool
 
 
 def _mapping(value):
@@ -70,24 +75,32 @@ def _lead(row):
     if parent_guid == "00000000-0000-0000-0000-000000000000":
         parent_guid = ""
     flags = evidence.get("flags")
+    flags_known = (isinstance(flags, dict) and flags.keys() == FLAG_KEYS
+                   and all(type(value) is bool for value in flags.values()))
     reason = "eligible"
-    if row.priority != "review" or row.state in ("investigating", "malicious"):
+    if row.priority != "review":
         reason = "protected_priority_or_state"
     elif row.detector != "DS-BEH-001":
         reason = "other_detector"
     elif (not key or key[2] not in CATEGORIES or key[3] in ("unknown", "-", "")
-          or key[4] not in LOCATIONS[:-1] or not isinstance(flags, dict)
-          or not flags or any(type(value) is not bool for value in flags.values())):
+          or key[4] not in LOCATIONS[:-1] or not flags_known):
         reason = "incomplete_context"
     elif key[5]:
         reason = "command_flags"
     partial = bool(_mapping(evidence.get("reference")).get("historical_reference_incomplete"))
     if partial and reason == "eligible":
         reason = "partial_baseline"
+    # Current disposition is unavailable at creation. Keep it out of replay features.
+    arrival_eligible = reason == "eligible"
+    if row.state in ("investigating", "malicious"):
+        reason = "protected_priority_or_state"
+    sha = _valid(SHA256, proc.get("sha256"))
+    if sha == "0" * 64:
+        sha = ""
     return Lead(row.host_id, row.created, row.first_seen, row.state, row.closed, key, name,
-                parent_guid, _valid(SHA256, proc.get("sha256")), reason,
+                parent_guid, sha, reason,
                 peer.get("available") is True and type(support) is int and support > 0,
-                partial)
+                partial, arrival_eligible, flags_known)
 
 
 def _partition(rows, key):
@@ -194,9 +207,13 @@ def _temp_wave(rows):
     return _timed_groups(rows, _adaptive_key, 7200, 5, min_names=5)
 
 
+def _binary_context(r):
+    # Drop only filename shape. Retain namespace, detector, category, parent, location and flags.
+    return (r.family[:-1], r.sha) if r.family and r.sha else None
+
+
 def _same_binary(rows):
-    # Binary identity survives renames. Keep scope, parent, category and location.
-    for group in _partition(rows, lambda r: (r.family[:-1], r.sha) if r.sha else None):
+    for group in _partition(rows, _binary_context):
         if len({r.name for r in group}) > 1:
             yield group
 
@@ -207,7 +224,7 @@ def _numeric(rows):
             yield group
 
 
-def _estimate(rows, methods, start_day=None):
+def _estimate(rows, methods, start_day=None, *, detail=False):
     """Disjoint accounting. Retain one review per group, plus every unmatched row."""
     remaining = [r for r in rows if r.reason == "eligible"]
     saved = set()
@@ -222,28 +239,51 @@ def _estimate(rows, methods, start_day=None):
         remaining = [r for r in remaining if r not in consumed]
     result = {"groups": groups, "fewer_reviews": len(saved), "reviews": len(rows) - len(saved)}
     if start_day is not None:
-        counts = Counter(int(r.created // DAY) - start_day for r in rows if r not in saved)
-        result.update(days_at_or_above_12=sum(n >= 12 for n in counts.values()),
-                      peak_reviews=max(counts.values(), default=0))
+        result.update(_daily(r for r in rows if r not in saved))
+    if detail:
+        # Group representatives remain reviews but are not unexplained singletons.
+        result["unmatched_eligible"] = _profile(remaining)
+        result["held_separate"] = sum(r.reason != "eligible" for r in rows)
+        result["unmatched_binary_support"] = _support(remaining, rows)
     return result
 
 
+def _daily(rows):
+    counts = Counter(int(r.created // DAY) for r in rows)
+    return {"days_at_or_above_12": sum(n >= 12 for n in counts.values()),
+            "peak_reviews": max(counts.values(), default=0)}
+
+
+def _support(unmatched, population):
+    keys = Counter((r.family[0], r.sha) for r in population if r.family and r.sha)
+    return {
+        "without_sha256": sum(not r.sha for r in unmatched),
+        "only_occurrence_in_scope": sum(bool(r.sha) and keys[r.family[0], r.sha] == 1
+                                        for r in unmatched),
+        "also_observed_in_scope": sum(bool(r.sha) and keys[r.family[0], r.sha] > 1
+                                      for r in unmatched),
+    }
+
+
 def _scenarios(rows, start_day=None):
-    # Whole-period family estimates are deliberately separate from daily projections.
-    timed = {
+    # All scenarios here use hindsight, including those applied to recent arrivals.
+    timed = (_workflow_wave, _siblings, _wave, _temp_wave)
+    methods = {
         "unchanged": (),
         "same_parent_10m": (_siblings,),
         "exact_wave_2h": (_wave,),
         "repeated_sibling_sets_2h": (_workflow_wave,),
         "variable_temp_wave_2h": (_temp_wave,),
-        "combined_timed": (_workflow_wave, _siblings, _wave, _temp_wave),
+        "combined_timed": timed,
+        "current_family_shape": (_numeric,),
+        "variable_temp_names": (_adaptive,),
+        "renamed_binary": (_same_binary,),
+        "combined": (*timed, _same_binary, _adaptive, _numeric),
+        "binary_first": (_same_binary, *timed, _adaptive, _numeric),
+        "families_first": (_numeric, _adaptive, _same_binary, *timed),
     }
-    if start_day is None:
-        timed.update(current_family_shape=(_numeric,),
-                     variable_temp_names=(_adaptive,),
-                     renamed_binary=(_same_binary,),
-                     combined=(*timed["combined_timed"], _same_binary, _adaptive, _numeric))
-    return {label: _estimate(rows, methods, start_day) for label, methods in timed.items()}
+    return {label: _estimate(rows, order, start_day, detail=label == "binary_first")
+            for label, order in methods.items()}
 
 
 def _profile(rows):
@@ -263,6 +303,111 @@ def _profile(rows):
     }
 
 
+def _binary_analysis(rows):
+    eligible = [r for r in rows if r.reason == "eligible"]
+    # Sort only aggregate tuples. Ties cannot reveal input order or stable identifiers.
+    sizes = sorted(((len(g), len({r.host for r in g}), len({r.event // DAY for r in g}),
+                     len({r.name for r in g}), sum(r.family[4] == "temporary" for r in g))
+                    for g in _same_binary(eligible)), reverse=True)
+    ranks = {f"rank_{i:02}": {"findings": n, "hosts": hosts, "event_days": days,
+                              "distinct_names": names, "temporary_findings": temp}
+             for i, (n, hosts, days, names, temp) in enumerate(sizes[:20], 1)}
+    return {
+        "renamed_groups": len(sizes),
+        "renamed_findings": sum(s[0] for s in sizes),
+        "temporary_renamed_findings": sum(s[4] for s in sizes),
+        "largest_groups": ranks,
+        "additional_groups": max(0, len(sizes) - len(ranks)),
+        "context_variation": _variation(rows),
+    }
+
+
+def _variation(rows):
+    # Include flagged/protected records so that grouping cannot hide variation.
+    valid = [r for r in rows if r.family and r.sha]
+    groups = _partition(valid, lambda r: (r.family[0], r.sha))
+    repeated = [g for g in groups if len(g) > 1]
+    result = {"scoped_hashes": len(groups), "repeated_scoped_hashes": len(repeated),
+              "findings_with_repeated_hash": sum(map(len, repeated))}
+    for label, value in (
+        ("parent", lambda r: r.family[3] if r.family[3] not in ("unknown", "-", "") else None),
+        ("location", lambda r: r.family[4] if r.family[4] in LOCATIONS[:-1] else None),
+        ("command_flags", lambda r: r.family[5] if r.flags_known else None),
+        ("name", lambda r: r.name),
+    ):
+        comparable = varied = affected = 0
+        for group in repeated:
+            known = [v for r in group if (v := value(r)) is not None]
+            comparable += int(len(known) >= 2)
+            if len(set(known)) > 1:
+                varied += 1
+                affected += len(known)
+        result[label] = {"comparable_hashes": comparable, "varying_hashes": varied,
+                         "findings_on_varying_hashes": affected}
+    return result
+
+
+def _prior_time(index, key, arrival):
+    # Strictly earlier. Peers in the same timestamp batch cannot teach each other.
+    times = index.get(key, ())
+    pos = bisect_left(times, arrival)
+    return times[pos - 1] if pos else None
+
+
+def _simulate(recent, history, named_history, days):
+    reviews = []
+    renamed_only = investigating = malicious = 0
+    for r in recent:
+        key = _binary_context(r) if r.arrival_eligible else None
+        prior = _prior_time(history, key, r.created) if key else None
+        cutoff = r.created - days * DAY
+        if prior is None or prior < cutoff:
+            reviews.append(r)
+            continue
+        named = _prior_time(named_history, (key, r.name), r.created)
+        renamed_only += int(named is None or named < cutoff)
+        # Outcomes are scored after the match. They never drive the decision.
+        investigating += int(r.state == "investigating")
+        malicious += int(r.state == "malicious")
+    return {"reviews": len(reviews), "fewer_reviews": len(recent) - len(reviews),
+            "matches_requiring_name_change": renamed_only,
+            "matched_now_investigating": investigating, "matched_now_malicious": malicious,
+            **_daily(reviews)}
+
+
+def _replay(rows, recent, start_day):
+    # The only availability timestamps are finding creation and retained expected closure.
+    # Occurrences, last_seen and grouping statistics must never train this simulation.
+    start = start_day * DAY
+    oldest = start - max(LOOKBACKS) * DAY
+    end = start + DAYS * DAY
+    warmup = [r for r in rows if oldest <= r.created < start]
+    result = {"warmup_findings": len(warmup),
+              "warmup_days_with_arrivals": len({r.created // DAY for r in warmup}),
+              "eligible_at_arrival_with_sha256": sum(r.arrival_eligible and bool(r.sha)
+                                                     for r in recent)}
+    for mode in ("prior_observation", "prior_expected"):
+        history, named = defaultdict(list), defaultdict(list)
+        for r in rows:
+            key = _binary_context(r)
+            if not key or not r.arrival_eligible:
+                continue
+            when = r.created
+            if mode == "prior_expected":
+                if r.state != "expected" or r.closed is None or not r.created <= r.closed:
+                    continue
+                when = r.closed
+            if oldest <= when < end:
+                history[key].append(when)
+                named[key, r.name].append(when)
+        for index in (history, named):
+            for times in index.values():
+                times.sort()
+        result[mode] = {f"days_{d}": _simulate(recent, history, named, d)
+                        for d in LOOKBACKS}
+    return result
+
+
 def _prior_decisions(rows):
     # Descriptive overlap only. No assumption that a decision is still valid.
     earliest = {}
@@ -279,7 +424,8 @@ def _report(rows, start_day):
     recent = [r for r in rows if start_day <= r.created // DAY < start_day + DAYS]
     families, tail = _families(backlog)
     return {
-        "report_version": 1,
+        "report_version": 2,
+        "open_binary_analysis": _binary_analysis(backlog),
         "open": _profile(backlog),
         "current_families": families,
         "open_scenarios": _scenarios(backlog),
@@ -292,18 +438,23 @@ def _report(rows, start_day):
             "open_matching_earlier_expected": _prior_decisions(recent),
             "now_expected": sum(r.state == "expected" for r in recent),
             "scenarios": _scenarios(recent, start_day),
+            "binary_analysis": _binary_analysis(recent),
+            "replay": _replay(rows, recent, start_day),
         },
     }
 
 
 def _read(conn, start_day):
+    history_start = (start_day - max(LOOKBACKS)) * DAY
+    end = (start_day + DAYS) * DAY
     query = (select(Finding.host_id, Host.namespace, Finding.detector, Finding.priority,
                     Finding.state, Finding.closed, Finding.created, Finding.first_seen, Finding.evidence)
              .join(Host, Host.id == Finding.host_id)
              .where(Host.namespace != "demo",
                     or_(Finding.state.in_(OPEN),
-                        (Finding.created >= start_day * DAY) &
-                        (Finding.created < (start_day + DAYS) * DAY)))
+                        (Finding.created >= history_start) & (Finding.created < end),
+                        (Finding.state == "expected") & (Finding.closed >= history_start) &
+                        (Finding.closed < end)))
              .limit(MAX_ROWS + 1))
     rows = []
     with conn.execution_options(yield_per=500).execute(query) as result:

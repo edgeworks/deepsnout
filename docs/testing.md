@@ -1,4 +1,14 @@
-# Verification report - 0.1.0a31
+# Verification report - 0.1.0a32
+
+## Backlog report v2 (0.1.0a32)
+
+Synthetic tests cover group ranks, changes in binary context, residual counts,
+grouping order, same-time arrivals, decision availability, prior-day warmup,
+out-of-order event timestamps, window boundaries and missing evidence. An
+additional synthetic SQLite CLI check used 12,479 open findings with 7,237
+members of 16 deliberately constructed renamed groups. The analyzer reported
+7,221 fewer reviews for renamed binaries. This checks accounting only. No
+production findings were used. See [the export guide](backlog-analysis.md).
 
 ## Counts-only backlog analysis (0.1.0a31)
 

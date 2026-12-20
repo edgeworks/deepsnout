@@ -178,3 +178,113 @@ def test_empty_database_read_only(engine, config, monkeypatch):
     data = backlog.analyze_backlog(config)
     assert data["open"]["findings"] == 0
     assert data["recent_intake"]["scenarios"]["combined_timed"]["peak_reviews"] == 0
+
+
+def test_binary_profiles_and_context_variation_keep_flagged_outliers():
+    rows = [sample(i % 3, f"private-{i}.exe", ts=T+i*60) for i in range(6)]
+    rows[-1].first_seen = T - DAY
+    extra = sample(7, "extra.exe", parent="changed.exe", command="-enc foo")
+    extra.evidence["process"]["location"] = "windows"
+    rows += [extra, sample(8, namespace="another"), sample(9, sha="0"*64)]
+    data = report(rows)
+    analysis = data["open_binary_analysis"]
+    assert analysis["largest_groups"] == {"rank_01": {
+        "findings": 6, "hosts": 3, "event_days": 2, "distinct_names": 6,
+        "temporary_findings": 6}}
+    assert analysis["renamed_groups"] == 1
+    assert analysis["renamed_findings"] == 6
+    change = analysis["context_variation"]
+    assert change["scoped_hashes"] == 2
+    for field in ("name", "parent", "location", "command_flags"):
+        assert change[field] == {"comparable_hashes": 1, "varying_hashes": 1,
+                                 "findings_on_varying_hashes": 7}
+    assert "private-" not in json.dumps(data)
+    assert data["recent_intake"]["binary_analysis"] == analysis
+
+
+def test_binary_first_finds_groups_consumed_by_siblings_and_counts_residuals():
+    rows = [sample(i//2, f"variant{chr(97+i)}.exe") for i in range(10)]
+    rows += [sample(8, sha="b"*64), sample(9, sha=""), sample(10, priority="high")]
+    data = report(rows)
+    for scenarios in (data["open_scenarios"], data["outside_scenarios"],
+                      data["recent_intake"]["scenarios"]):
+        assert scenarios["combined"]["reviews"] == 8
+        assert scenarios["renamed_binary"]["reviews"] == 4
+        first = scenarios["binary_first"]
+        assert first["reviews"] == 4
+        assert first["groups"] == 1
+        assert first["held_separate"] == 1
+        assert first["unmatched_eligible"]["findings"] == 2
+        assert first["unmatched_binary_support"] == {
+            "without_sha256": 1, "only_occurrence_in_scope": 1, "also_observed_in_scope": 0}
+        assert scenarios["families_first"]["reviews"] == 4
+        assert all(r["reviews"] + r["fewer_reviews"] == 13 for r in scenarios.values())
+
+
+def test_simulation_uses_availability_and_never_current_disposition_as_input():
+    seed = sample(0, "seed.exe", ts=T, state="expected")
+    seed.closed = T+30
+    rows = [sample(1, "next.exe", ts=T+31), sample(2, ts=T+30),
+            sample(3, ts=T+20), sample(4, ts=T), seed]
+    rows[0].first_seen = T-100  # Event order differs from arrival order.
+    replay = report(rows)["recent_intake"]["replay"]
+    for window in ("days_7", "days_14", "days_28"):
+        assert replay["prior_expected"][window]["fewer_reviews"] == 1
+        assert replay["prior_expected"][window]["matches_requiring_name_change"] == 1
+        assert replay["prior_observation"][window]["fewer_reviews"] == 3
+    rows[0].state = "malicious"
+    rows[2].state = "investigating"
+    new = report(list(reversed(rows)))["recent_intake"]["replay"]
+    assert new["prior_expected"]["days_7"]["matched_now_malicious"] == 1
+    assert new["prior_observation"]["days_7"]["matched_now_investigating"] == 1
+    assert new["prior_observation"]["days_7"]["fewer_reviews"] == 3
+    seed.closed = CLOCK
+    assert report(rows)["recent_intake"]["replay"]["prior_expected"]["days_28"]["fewer_reviews"] == 0
+
+
+def test_lookbacks_include_exact_boundary_and_warm_up_without_scoring_it():
+    start = CLOCK-30*DAY
+    rows = []
+    for i, days in enumerate((7, 14, 28, 29)):
+        sha = f"{i+1:064x}"
+        seed = sample(i, "x.exe", ts=start-days*DAY, state="expected", sha=sha)
+        seed.closed = seed.created
+        rows += [seed, sample(6+i, "z.exe", ts=start, sha=sha)]
+    data = report(rows)["recent_intake"]
+    assert data["findings_including_closed"] == 4
+    replay = data["replay"]
+    assert replay["warmup_days_with_arrivals"] == 3
+    for mode in ("prior_observation", "prior_expected"):
+        assert [replay[mode][f"days_{n}"]["reviews"] for n in (7, 14, 28)] == [3, 2, 1]
+
+
+def test_replay_context_boundaries_and_missing_evidence():
+    rows = [sample(0, ts=T-60), sample(1, namespace="different"), sample(2, parent="changed"),
+            sample(3, sha=""), sample(4, command="-enc x"), sample(5, partial=True),
+            sample(6, priority="high"), sample(7), sample(8), sample(9), sample(10, sha="b"*64)]
+    rows[7].evidence["process"]["location"] = "windows"
+    rows[8].evidence["environment"]["category"] = "rare_launch_relationship"
+    rows[9].evidence["flags"] = {"partial_flags": False}
+    result = report(rows)["recent_intake"]["replay"]["prior_observation"]["days_28"]
+    assert result["fewer_reviews"] == 0
+
+
+def test_query_reads_older_closed_training_rows_and_late_decisions(engine, config):
+    start = CLOCK - 30*DAY
+    with transaction(engine) as db:
+        db.add(Host(id="x", name=PRIVATE, namespace=PRIVATE, first_seen=T, last_seen=T))
+        db.flush()
+        for i, (created, closed, state) in enumerate([
+                (start-45*DAY, start-2*DAY, "expected"),
+                (start-12*DAY, start-10*DAY, "resolved"), (start, None, "new")]):
+            db.add(Finding(host_id="x", context=str(i), title=PRIVATE, summary=PRIVATE,
+                           detector="DS-BEH-001", created=created, first_seen=created,
+                           state=state, closed=closed, last_seen=created,
+                           evidence=sample(0, f"variant{i}.exe").evidence))
+    result = backlog.analyze_backlog(config, clock=CLOCK)["recent_intake"]
+    assert result["findings_including_closed"] == 1
+    replay = result["replay"]
+    assert replay["warmup_findings"] == 1
+    assert replay["prior_observation"]["days_7"]["reviews"] == 1
+    assert replay["prior_observation"]["days_14"]["reviews"] == 0
+    assert replay["prior_expected"]["days_7"]["reviews"] == 0

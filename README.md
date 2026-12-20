@@ -6,7 +6,7 @@ DeepSnout turns existing endpoint telemetry into explainable investigation
 findings. It compares recent behavior with local history and suitable application
 peers rather than ranking computers by lifetime counts of rare hashes or IPs.
 
-**Status: 0.1.0a31, experimental local-first pilot.** Not a validated EDR, a SIEM, a
+**Status: 0.1.0a32, experimental local-first pilot.** Not a validated EDR, a SIEM, a
 production-capacity promise, or a probability-of-compromise model. Start with a
 limited source and known examples. See [the exact verification boundary](docs/testing.md).
 
@@ -15,7 +15,9 @@ limited source and known examples. See [the exact verification boundary](docs/te
 - [Read-only backlog analysis and counts-only export](docs/backlog-analysis.md).
   Run `docker compose exec -T web deepsnout analyze-backlog > deepsnout-backlog.json`
   to compare grouping scenarios for all open findings and 30 complete UTC days
-  of arrivals. Review aggregate volumes before sharing.
+  of arrivals. Report v2 adds binary group statistics and 7-, 14- and 28-day
+  replays of previous observations and expected decisions. Review aggregate
+  volumes before sharing.
 
 - Standard Sysmon 1, 3 and 22 in XML, flat/nested JSON, Splunk result wrappers,
   NDJSON, and English rendered event text. Common structured JSON forms stay in

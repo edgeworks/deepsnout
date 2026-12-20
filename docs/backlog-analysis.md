@@ -27,6 +27,62 @@ paths, filenames, namespaces, commands, source pointers, addresses, GUIDs, hashe
 exact dates, identifiers and free text. Exact volumes and small counts can still
 reveal operational information. This is not differential privacy.
 
+## Report version 2
+
+Use the same command to generate the expanded report. Start with
+`recent_intake.replay` to estimate how many arrivals would still require review.
+Use `recent_intake.scenarios` for retrospective grouping comparisons. The two
+calculations answer different questions and their savings overlap.
+
+### Binary groups and the remaining workload
+
+`open_binary_analysis` and `recent_intake.binary_analysis` cover open findings
+and the full intake respectively. Each renamed group shares namespace, detector,
+category, parent, location, flags and a valid nonzero SHA-256, with at least two
+different names. The same hash can occur in multiple contexts. The 20 largest
+groups are ranked by counts only. Ranks are local to each report and scope.
+Counts include distinct hosts, first-seen UTC event days, distinct filenames
+and findings in temporary locations. Totals include groups beyond the first 20.
+
+`context_variation` compares all findings with a usable process shape and hash
+within each namespace, including protected findings. Each field counts hashes
+with at least two known observations, the subset with multiple values, and
+known findings for that subset. Variation is a cross-sectional measure. It
+cannot establish which observation caused a change.
+
+Compare `combined` (time first), `binary_first` (renamed binaries first, then
+timed groups, variable names and numeric shapes) and `families_first` (numeric
+shapes, variable names, renamed binaries, timed groups). In `binary_first`,
+reviews equal groups plus held-separate findings plus unmatched eligible
+findings. The latter have a profile and a breakdown by whether their binary
+appears elsewhere in the same population and namespace. The version 2 grouping
+checks also require a complete set of boolean command flags.
+
+### Chronological replay
+
+Both models score the same 30 complete UTC days, including retained closed
+findings. A match always requires the same binary and context as above, with
+no requirement that the name changed. For each arrival, the model uses
+only records available from exactly 7, 14 or 28 days earlier up to, but
+excluding, that arrival time. Equal creation timestamps cannot teach each other.
+Earlier arrivals provide up to 28 days of warmup and do not count as reviews.
+
+- `prior_observation` uses any earlier eligible creation. Every observation
+  refreshes the window. This is an optimistic estimate of repeat volume.
+- `prior_expected` requires an earlier retained expected decision. Only its
+  recorded closure time refreshes the window, including decisions on older
+  findings. Reopened or overwritten decisions cannot be reconstructed.
+- `matches_requiring_name_change` counts matches that would disappear if the
+  filename had to match as well.
+- `matched_now_investigating` and `matched_now_malicious` flag potential missed
+  reviews. Current labels are evaluated after matching. They do not guide
+  predictions. Check both counts before interpreting any reduction.
+
+Arrival eligibility uses frozen context, priority, detector and baseline flags.
+The simulation reads retained findings, without individual repeat occurrences,
+full command lines or the complete decision history. It cannot demonstrate
+preserved detection quality. No simulated decision affects the live inbox.
+
 ## Reading the report
 
 - `open` covers all retained new, investigating and malicious findings outside the
@@ -76,5 +132,5 @@ A shared parent is evidence of sibling execution, not proof of one deployment.
 The report cannot reconstruct missing events, deleted findings, prior suppression
 or full process trees. Retention, outages and previous decisions affect estimates.
 Review exceptions and test known incidents before considering live grouping.
-The scan fails without a report above 100,000 distinct input rows across both
-populations. No partial sample is exported.
+The scan fails without a report above 100,000 distinct input rows including
+warmup and earlier decisions. No partial sample is exported.
