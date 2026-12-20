@@ -1,4 +1,13 @@
-# Verification report - 0.1.0a33
+# Verification report - 0.1.0a34
+
+## Coverage and review traffic
+
+Synthetic tests exercise the previous exclusion rule, first-reason accounting,
+UTC boundaries, the 24-hour delay limit, the 28-day reference cutoff, historical
+availability, daily peaks including unscored arrivals, real inbox partition
+parity, overlapping lifetimes, repeated openings, auto-expected findings, demo
+scope and old snapshot rendering. Aggregate data alone cannot establish the
+actual distribution of earlier exclusions or detection recall.
 
 ## Live binary review and isolated promotion shadow
 

@@ -31,6 +31,47 @@ As of v0.1.0a33 the additional `promotion_shadow` section includes only
 [shadow evaluation counts](binary-review.md#shadow-only). Automatic matches do
 not count as analyst decisions in the historical replay.
 
+## Coverage and inbox metrics added in v0.1.0a34
+
+`production_reviews.inbox_open_reviews` uses the exact default open inbox
+partition at query time. It includes demo rows for parity with that view.
+`inbox_open_findings` counts its underlying open rows. Neither value is a
+simulated reduction. The remaining analyses exclude demo findings.
+
+`production_reviews.reconstructed_30d` applies the deployed binary grouping to
+the retained creation and closure intervals. Each finding that joined an
+already open review counts under `joined_open_card`. The next arrival after
+the last member closed opens a new review. Automatically expected findings
+count under `auto_expected` and never create a new review at arrival.
+These two counts plus `new_reviews` sum to `findings_created`.
+`days_ago_01` is yesterday UTC and `days_ago_30` is the oldest complete day.
+Reconstruction includes matching cards open before the window. It cannot
+reproduce past GUI states exactly, including reopenings, changes to protected
+states, rows removed by retention or the period before binary grouping shipped.
+
+`promotion_shadow` covers 30 complete UTC arrival days of DS-BEH-001. Check
+`arrivals = scored + held_for_review` and `scored = discovery + promoted`.
+Every held record gets the first applicable reason, in this order.
+
+1. Partial baseline
+2. Missing process evidence or filename
+3. Missing or invalid SHA-256
+4. Unknown parent
+5. Unknown location
+6. Missing or malformed command flags
+7. Event on a later UTC day than the recorded arrival
+8. Arrival more than 24 hours after the event
+
+Compare `last_7d_old_held`, `last_7d_held` and `last_7d_delayed_scored` on
+the same seven complete UTC days. A later run will cover different dates.
+The `held_*` and `last_7d_held_*` reason fields explain the 30- and 7-day
+totals. Fields ending in `now_flagged` are outcome checks, not reasons.
+`days_at_or_above_12_including_held` counts days with at least 12 proposed
+investigations plus unscored findings. It counts individual findings before
+grouping. Use the production section to measure review cards separately.
+The scan includes one extra prior day for delayed records, and older findings
+that overlap the review period. The 100,000-row bound applies to this union.
+
 ## Report version 2
 
 Use the same command to generate the expanded report. Start with

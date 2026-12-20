@@ -132,7 +132,7 @@ def test_shadow_diversity_workflows_deviations_and_no_lookahead():
     assert counts["different_sibling_set"] == 2
     assert counts["multiple_known_parents"] == 3
     assert counts["promoted"] == 2
-    assert counts["scored"] == 5
+    assert counts["scored"] == 10
     later = point(1, "c")
     assert evaluate(history+arrivals+[later], DAY_START//DAY)[0]["promoted"] == 2
 

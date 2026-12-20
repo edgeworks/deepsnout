@@ -42,11 +42,18 @@ def binary_key(namespace, evidence):
     return digest("DS-BEH-001/binary-v1", scope) if scope else None
 
 
+def review_identity(*, at_creation=False):
+    """Single source of truth for inbox partitioning and read-only measurements."""
+    grouped = ((Finding.priority == "review") & (Finding.detector == "DS-BEH-001")
+               & Finding.binary_key.is_not(None))
+    if not at_creation:
+        grouped = grouped & (Finding.state == "new")
+    return case((grouped, Finding.binary_key), else_=Finding.id)
+
+
 def inbox_groups(db, query, page):
     """Partition before pagination. Protected rows always get their own card."""
-    group = case(((Finding.state == "new") & (Finding.priority == "review") &
-                  (Finding.detector == "DS-BEH-001") & Finding.binary_key.is_not(None),
-                  Finding.binary_key), else_=Finding.id)
+    group = review_identity()
     grouped = query.with_only_columns(
         func.min(Finding.id).label("representative"), func.count().label("members"),
         func.count(func.distinct(Finding.host_id)).label("hosts"),
