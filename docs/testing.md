@@ -1,4 +1,15 @@
-# Verification report - 0.1.0a29
+# Verification report - 0.1.0a31
+
+## Counts-only backlog analysis (0.1.0a31)
+
+The command uses a separate read-only connection. Synthetic tests cover the
+read-only setting, statement types, failure without bootstrap, scan overflow,
+demo exclusion, retained closed findings, earlier expected decisions, family
+coverage beyond the first 30, grouping overlap, protected rows, time boundaries
+and exclusion of private evidence from the JSON. A synthetic SQLite CLI run
+accounted for 12,312 open findings across 1,632 hosts. This measures neither
+production precision nor the effect of grouping on missed incidents.
+See [Backlog analysis](backlog-analysis.md) for assumptions and limitations.
 
 ## Batch-failure diagnostics in Operations (0.1.0a29)
 

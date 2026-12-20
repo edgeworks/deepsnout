@@ -17,7 +17,7 @@ def main():
     parser.add_argument("command", choices=["secrets", "init", "migrate-v2", "migrate-v3", "migrate-v4", "serve", "ingest-worker",
         "analysis-worker", "insight-worker", "setup-token",
         "worker-health", "reset-password", "version", "validate-cohorts",
-        "retire-legacy-detectors"])
+        "retire-legacy-detectors", "analyze-backlog"])
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--username")
@@ -35,6 +35,17 @@ def main():
         print(__version__)
         return
     config = Config()
+    if args.command == "analyze-backlog":
+        from .backlog import analyze_backlog, ScanLimit, MAX_ROWS
+        try:
+            report = analyze_backlog(config)
+        except ScanLimit:
+            sys.exit(f"Backlog analysis exceeds {MAX_ROWS:,} rows. No partial report generated.")
+        except Exception:
+            # Do not print database errors, paths, evidence or credentials into an export.
+            sys.exit("Backlog analysis failed. Check database access and schema locally.")
+        print(json.dumps(report, indent=2, sort_keys=True))
+        return
     initialize_secrets(config.data_dir)
     if args.command == "secrets":
         destination = os.getenv("DEEPSNOUT_DB_SECRET_EXPORT")
