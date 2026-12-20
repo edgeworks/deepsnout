@@ -20,19 +20,54 @@
 {% else %}<p>No active approvals on this page. Open a binary family in the inbox to review its members.</p>{% endfor %}
 <div class="pagination">{% if page>1 %}<a href="?page={{ page-1 }}">&larr; Previous</a>{% endif %}{% if more %}<a href="?page={{ page+1 }}">Next &rarr;</a>{% endif %}</div>
 </section>
-<header class="page-heading"><div><p class="eyebrow">SHADOW ONLY · NO INBOX CHANGES</p>
-<h2>Which findings would warrant investigation?</h2>
-<p>Seven complete UTC days of DS-BEH-001 arrivals. Each day uses the preceding 28 days of retained findings. Two or more signals would promote a finding. Missing or delayed evidence stays separate.</p></div></header>
-{% if shadow and shadow.status=='complete' %}
-{% set c = shadow.counts %}
+{% if shadow and shadow.status == 'complete' and shadow.production_reviews %}
+{% set inbox = shadow.production_reviews %}
+{% set traffic = inbox.reconstructed_30d %}
+<header class="page-heading"><div>
+  <p class="eyebrow">PRODUCTION · SNAPSHOT {{ shadow.at|utc }}</p>
+  <h2>Review workload</h2>
+  <p>The snapshot uses the same grouping as the open inbox. Activity since the snapshot may change the live count.</p>
+</div></header>
 <section class="stats">
-  <div><span>Would promote</span><strong>{{ c.promoted }}</strong><small>Daily peak {{ c.peak_promotions }} · {{ c.days_at_or_above_12 }} days with 12 or more</small></div>
-  <div><span>Discovery only</span><strong>{{ c.discovery }}</strong><small>{{ c.discovery_now_flagged }} now investigating or malicious</small></div>
-  <div><span>Held for review</span><strong>{{ c.held_for_review }}</strong><small>Excluded from scoring</small></div>
+  <div><span>Open reviews</span><strong>{{ inbox.inbox_open_reviews }}</strong><small>{{ inbox.inbox_open_findings }} individual findings · {{ inbox.inbox_demo_findings }} demo</small></div>
+  <div><span>New reviews · 30 days</span><strong>{{ traffic.new_reviews }}</strong><small>Reconstructed from retained records</small></div>
+  <div><span>Days with 12 or more</span><strong>{{ traffic.days_at_or_above_12 }}</strong><small>Daily peak {{ traffic.peak_new_reviews }}</small></div>
 </section>
 <section class="panel">
+  <h3>New reviews per complete UTC day</h3>
+  <p>{{ traffic.findings_created }} arrivals · {{ traffic.joined_open_card }} joined open reviews · {{ traffic.auto_expected }} automatically expected. Demo findings excluded.</p>
+  <p class="muted">These estimates apply the current grouping to recorded creation and closure times. Past reopenings and state changes may be missing.</p>
+  <details><summary>Show all 30 days</summary>
+    <div class="table-wrap"><table><thead><tr><th>UTC days ago</th><th>New reviews</th><th>Daily target</th></tr></thead><tbody>
+    {% for offset in range(1,31) %}
+      {% set n = traffic.daily_new_reviews['days_ago_%02d'|format(offset)] %}
+      <tr><td>{{ offset }}</td><td>{{ n }}</td><td>{{ 'Above target' if n >= 12 else 'Under 12' }}</td></tr>
+    {% endfor %}
+    </tbody></table></div>
+  </details>
+</section>
+{% endif %}
+<header class="page-heading"><div><p class="eyebrow">SHADOW ONLY · NO INBOX CHANGES</p>
+<h2>Which findings would warrant investigation?</h2>
+<p>30 complete UTC arrival days of DS-BEH-001. Each event uses the preceding 28 days of available evidence. Two or more signals would promote a finding.</p></div></header>
+{% if shadow and shadow.status=='complete' and shadow.production_reviews %}
+{% set c = shadow.counts %}
+<section class="stats">
+  <div><span>Would promote</span><strong>{{ c.promoted }}</strong><small>Daily peak {{ c.peak_promotions }} · {{ c.promoted_now_flagged }} now investigating or malicious</small></div>
+  <div><span>Discovery only</span><strong>{{ c.discovery }}</strong><small>{{ c.discovery_now_flagged }} now investigating or malicious</small></div>
+  <div><span>Held for review</span><strong>{{ c.held_for_review }}</strong><small>{{ c.held_now_flagged }} now investigating or malicious</small></div>
+</section>
+<section class="panel">
+  <h2>Coverage and exclusions</h2>
+  <p>{{ c.scored }} of {{ c.arrivals }} findings scored, including {{ c.delayed_scored }} delayed arrivals. Promotions plus holds total {{ c.reviews_including_held }} individual findings, with {{ c.days_at_or_above_12_including_held }} days at or above 12.</p>
+  <p class="muted">Last seven complete days · {{ c.last_7d_old_held }} held under the previous rules, {{ c.last_7d_held }} held now, {{ c.last_7d_delayed_scored }} delayed arrivals scored.</p>
+  <div class="table-wrap"><table><thead><tr><th>First reason for holding</th><th>30 days</th><th>7 days</th></tr></thead><tbody>
+    {% for k,label in [('partial_baseline','Incomplete baseline'),('missing_shape','Missing process or filename'),('missing_sha256','Missing or invalid SHA-256'),('unknown_parent','Unknown parent'),('unknown_location','Unknown location'),('incomplete_flags','Incomplete command flags'),('future_event_day','Event day after arrival day'),('over_24h_late','More than 24 hours late')] %}
+      <tr><td>{{ label }}</td><td>{{ c['held_' + k] }}</td><td>{{ c['last_7d_held_' + k] }}</td></tr>
+    {% endfor %}
+  </tbody></table></div>
   <h2>Evidence behind the simulation</h2>
-  <p class="muted">Updated {{ shadow.at|utc }} · {{ c.scored }} findings scored · counts can overlap</p>
+  <p class="muted">Updated {{ shadow.at|utc }} · signal counts can overlap</p>
   <dl>
     <dt>Established binary / multiple known parents</dt><dd>{{ c.established_binary }} / {{ c.multiple_known_parents }}</dd>
     <dt>Previously unseen binary</dt><dd>{{ c.new_binary }}</dd>
@@ -45,6 +80,7 @@
   {% for item in shadow.samples %}<p><a href="/findings/{{ item.id }}">Finding {{ item.id[:8] }}</a> · {{ item.signals|join(' · ')|replace('_',' ') }}</p>
   {% else %}<p>No proposed investigations in this window.</p>{% endfor %}
 </section>
+{% elif shadow and shadow.status == 'complete' %}<p class="notice">Waiting for the first 30-day snapshot after upgrade.</p>
 {% elif shadow %}<p class="notice">Shadow evaluation {{ shadow.status|replace('_',' ') }} at {{ shadow.at|utc }}. No partial results shown.</p>
 {% else %}<p class="notice">Waiting for the insight worker. Evaluation runs hourly when the backlog permits.</p>{% endif %}
 {% endblock %}

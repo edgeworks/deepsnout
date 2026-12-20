@@ -1,4 +1,30 @@
-# Binary reviews and shadow evaluation · v0.1.0a33
+# Binary reviews and shadow evaluation · v0.1.0a34
+
+## Update from v0.1.0a33 on schema 5
+
+No migration is needed. In the same Compose project with a running database and
+the usual exported proxy variables, update the web and insight services. The
+ingest and analysis workers can keep running. No detector or policy changed.
+
+```bash
+(
+  set -eu
+  git switch main
+  git -c http.proxy="$HTTPS_PROXY" pull --ff-only origin main
+  sudo --preserve-env=HTTP_PROXY,HTTPS_PROXY,NO_PROXY \
+    docker compose --progress=plain build \
+      --build-arg HTTP_PROXY --build-arg HTTPS_PROXY --build-arg NO_PROXY web
+  sudo docker compose up -d --no-deps --no-build --force-recreate web insight-worker
+  sudo docker compose exec -T web deepsnout version
+  sudo docker compose ps
+  umask 077
+  sudo docker compose exec -T web deepsnout analyze-backlog > deepsnout-backlog-a34.json
+)
+```
+
+The command evaluates current data immediately. The Binary approvals & shadow
+page waits for the next hourly snapshot. It shows the timestamp of the counts.
+For the new fields see [the export guide](backlog-analysis.md).
 
 ## Upgrade from schema 4
 
@@ -35,7 +61,7 @@ Do not proceed past a failed migration. Check logs locally and fix the cause
 before retrying. To roll back after migration restore the coordinated pre-upgrade
 backup with the previous code and image. Older versions reject schema 5.
 
-Confirm version 0.1.0a33 and healthy services. Open the inbox and compare the
+Confirm version 0.1.0a34 and healthy services. Open the inbox and compare the
 review count with the underlying Findings table. Inspect individual members
 before applying any decision. After the insight worker runs, open **Binary
 approvals & shadow**. A stale snapshot can indicate worker pressure.
@@ -72,7 +98,8 @@ approvals & shadow**. A stale snapshot can indicate worker pressure.
 ## Shadow only
 
 Hourly, when ingestion pressure permits, the insight worker evaluates the last
-seven completed UTC arrival days using 28 preceding event days for each day.
+30 completed UTC arrival days using 28 preceding event days for each event.
+The earlier 7-day scope remains available for exclusion comparisons.
 It reads retained DS-BEH-001 findings including closed records. It writes only
 a separate diagnostic snapshot. Failure or a scan exceeding 100,000 input rows
 produces a visible status, without altering live routing or approvals.
@@ -85,7 +112,12 @@ host and valid parent process GUID within ten minutes and at least two distinct
 child hash/location pairs. Recurrence requires the same parent basename and
 child set on two earlier days in the namespace. This is a proxy for possible
 installation/update behavior. It cannot establish intent or recover omitted
-processes. Delayed, incomplete and unscorable arrivals are held separately.
+processes. Cross-midnight delays of at most 24 hours can be evaluated when
+the other evidence is usable. Both the event and the arrival of each reference
+must predate the start of the target event day. Sibling sets are compared at
+the end of each arrival day, within the same event day. A finding arriving
+later cannot revise an earlier day's sibling set. Source gaps, future-day
+events, longer delays and incomplete evidence are reported separately.
 
 Two signals propose investigation. The rest remain discovery candidates.
 Review daily peaks, held findings, proposed examples and flagged cases missed
@@ -95,7 +127,7 @@ report including the shadow metrics, use the existing command.
 
 ```bash
 umask 077
-sudo docker compose exec -T web deepsnout analyze-backlog > deepsnout-backlog-a33.json
+sudo docker compose exec -T web deepsnout analyze-backlog > deepsnout-backlog-a34.json
 ```
 
 The report retains exact aggregate volumes. Check your sharing policy. Do not

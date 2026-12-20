@@ -10,6 +10,7 @@ import sqlite3
 from sqlalchemy import create_engine, make_url, or_, select
 
 from .db import Finding, Host, now
+from .binary_review import review_identity
 from .finding_quality import (
     MAX_VISIBLE_FAMILIES, MIN_FAMILY_FINDINGS, MIN_FAMILY_HOSTS, _candidate,
 )
@@ -51,6 +52,10 @@ class Lead:
     auto_expected: bool
     arrival_eligible: bool
     flags_known: bool
+    finding_id: str | None = None
+    current_card: str | None = None
+    arrival_card: str | None = None
+    demo: bool = False
 
 
 def _mapping(value):
@@ -102,7 +107,9 @@ def _lead(row):
     return Lead(row.host_id, row.created, row.first_seen, row.state, row.closed, key, name,
                 parent_guid, sha, reason,
                 peer.get("available") is True and type(support) is int and support > 0,
-                partial, row.detector, "binary_approval" in evidence, arrival_eligible, flags_known)
+                partial, row.detector, "binary_approval" in evidence, arrival_eligible, flags_known,
+                getattr(row, "id", None), getattr(row, "current_card", None),
+                getattr(row, "arrival_card", None), row.namespace == "demo")
 
 
 def _partition(rows, key):
@@ -446,20 +453,64 @@ def _report(rows, start_day):
     }
 
 
+def review_counts(rows, end_day):
+    """Current cards are exact. Reconstruct new-card episodes from retained lifetimes."""
+    current = [r for r in rows if r.state in OPEN]
+    cards = Counter(r.current_card for r in current)
+    daily = Counter()
+    raw, automatic, joined = 0, 0, 0
+    start = (end_day - DAYS) * DAY
+    ended = {}
+    # Include pre-window cards still open when the observation window started.
+    # A repeat only starts another review after the last member closed.
+    for r in sorted(rows, key=lambda item: item.created):
+        if r.demo or r.created >= end_day * DAY:
+            continue
+        in_window = r.created >= start
+        raw += int(in_window)
+        if r.auto_expected:
+            automatic += int(in_window)
+            continue
+        key = r.arrival_card
+        previous_end = ended.get(key, -math.inf)
+        if in_window:
+            if previous_end <= r.created:
+                daily[int(r.created // DAY)] += 1
+            else:
+                joined += 1
+        closed = r.closed if r.closed is not None else math.inf
+        ended[key] = max(previous_end, closed)
+    series = {f"days_ago_{offset:02}": daily[end_day-offset] for offset in range(1, DAYS+1)}
+    return {
+        "inbox_open_reviews": len(cards),
+        "inbox_open_findings": len(current),
+        "inbox_grouped_cards": sum(n > 1 for n in cards.values()),
+        "inbox_demo_findings": sum(r.demo for r in current),
+        "reconstructed_30d": {
+            "findings_created": raw, "auto_expected": automatic, "joined_open_card": joined,
+            "new_reviews": sum(series.values()), "peak_new_reviews": max(series.values()),
+            "days_at_or_above_12": sum(n >= 12 for n in series.values()),
+            "daily_new_reviews": series,
+        },
+    }
+
+
 def _read(conn, start_day):
-    history_start = (start_day - max(LOOKBACKS)) * DAY
+    # An arrival on day one may belong to the prior event day. Include its full history.
+    history_start = (start_day - max(LOOKBACKS) - 1) * DAY
     end = (start_day + DAYS) * DAY
-    query = (select(Finding.host_id, Host.namespace, Finding.detector, Finding.priority,
-                    Finding.state, Finding.closed, Finding.created, Finding.first_seen, Finding.evidence)
+    retained = ((Finding.created >= history_start) & (Finding.created < end)) | (
+        (Finding.closed >= start_day * DAY) & (Finding.created < end)) | (
+        (Finding.state == "expected") & (Finding.closed >= history_start) & (Finding.closed < end))
+    query = (select(Finding.id, Finding.host_id, Host.namespace, Finding.detector, Finding.priority,
+                    Finding.state, Finding.closed, Finding.created, Finding.first_seen, Finding.evidence,
+                    review_identity().label("current_card"),
+                    review_identity(at_creation=True).label("arrival_card"))
              .join(Host, Host.id == Finding.host_id)
-             .where(Host.namespace != "demo",
-                    or_(Finding.state.in_(OPEN),
-                        (Finding.created >= history_start) & (Finding.created < end),
-                        (Finding.state == "expected") & (Finding.closed >= history_start) &
-                        (Finding.closed < end)))
+             .where(or_(Finding.state.in_(OPEN), (Host.namespace != "demo") & retained))
              .limit(MAX_ROWS + 1))
     rows = []
-    with conn.execution_options(yield_per=500).execute(query) as result:
+    with conn.execute(query.execution_options(yield_per=500)) as result:
         for row in result:
             if len(rows) == MAX_ROWS:
                 raise ScanLimit
@@ -489,7 +540,10 @@ def analyze_backlog(config, clock=None):
             rows = _read(conn, start_day)
     finally:
         engine.dispose()
+    production = review_counts(rows, start_day + DAYS)
+    rows = [r for r in rows if not r.demo]
     result = _report(rows, start_day)
+    result["production_reviews"] = production
     from .promotion_shadow import evaluate
     result["promotion_shadow"], _ = evaluate(
         [r for r in rows if r.detector == "DS-BEH-001"], start_day + DAYS)
