@@ -13,3 +13,6 @@ htmlcov
 *.crt
 tests
 docs
+
+deepsnout-backlog*.json
+*.dump

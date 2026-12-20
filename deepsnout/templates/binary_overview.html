@@ -1,0 +1,50 @@
+{% extends 'base.html' %}{% block title %}Binary approvals · DeepSnout{% endblock %}
+{% block content %}
+<a class="back" href="/">&larr; Investigation inbox</a>
+<header class="page-heading"><div><p class="eyebrow">REVIEW POLICY</p>
+<h1>Binary approvals</h1>
+<p>New matching arrivals remain searchable under <a href="/findings/table?status=expected">Expected</a>. Revocation affects future arrivals.</p></div></header>
+<section class="panel">
+{% for rule in rules %}
+<article class="expectation">
+  <h3>{{ rule.scope.parent }} · {{ rule.scope.location }} · {{ rule.scope.namespace }}</h3>
+  <p><code>{{ rule.scope.sha256 }}</code></p>
+  <p>{{ rule.scope.category|replace('_',' ') }} · {{ rule.reason }}</p>
+  <p class="muted">{{ rule.owner }} · expires {{ rule.expires|utc }}</p>
+  {% if user.role in ('admin','analyst') %}
+  <form method="post" action="/binary-reviews/{{ rule.key }}/revoke">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><button>Revoke approval</button>
+  </form>
+  {% endif %}
+</article>
+{% else %}<p>No active approvals on this page. Open a binary family in the inbox to review its members.</p>{% endfor %}
+<div class="pagination">{% if page>1 %}<a href="?page={{ page-1 }}">&larr; Previous</a>{% endif %}{% if more %}<a href="?page={{ page+1 }}">Next &rarr;</a>{% endif %}</div>
+</section>
+<header class="page-heading"><div><p class="eyebrow">SHADOW ONLY · NO INBOX CHANGES</p>
+<h2>Which findings would warrant investigation?</h2>
+<p>Seven complete UTC days of DS-BEH-001 arrivals. Each day uses the preceding 28 days of retained findings. Two or more signals would promote a finding. Missing or delayed evidence stays separate.</p></div></header>
+{% if shadow and shadow.status=='complete' %}
+{% set c = shadow.counts %}
+<section class="stats">
+  <div><span>Would promote</span><strong>{{ c.promoted }}</strong><small>Daily peak {{ c.peak_promotions }} · {{ c.days_at_or_above_12 }} days with 12 or more</small></div>
+  <div><span>Discovery only</span><strong>{{ c.discovery }}</strong><small>{{ c.discovery_now_flagged }} now investigating or malicious</small></div>
+  <div><span>Held for review</span><strong>{{ c.held_for_review }}</strong><small>Excluded from scoring</small></div>
+</section>
+<section class="panel">
+  <h2>Evidence behind the simulation</h2>
+  <p class="muted">Updated {{ shadow.at|utc }} · {{ c.scored }} findings scored · counts can overlap</p>
+  <dl>
+    <dt>Established binary / multiple known parents</dt><dd>{{ c.established_binary }} / {{ c.multiple_known_parents }}</dd>
+    <dt>Previously unseen binary</dt><dd>{{ c.new_binary }}</dd>
+    <dt>Changed parent / location</dt><dd>{{ c.new_parent }} / {{ c.new_location }}</dd>
+    <dt>Positive command flags</dt><dd>{{ c.command_flags }}</dd>
+    <dt>Recurring sibling set / different sibling set</dt><dd>{{ c.recurring_workflow }} / {{ c.different_sibling_set }}</dd>
+  </dl>
+  <p>A shared parent instance suggests a possible installation or update. Missing child observations can also change a sibling set. Compare examples against the source logs before drawing conclusions.</p>
+  <h3>Sample of up to 25 proposed investigations</h3>
+  {% for item in shadow.samples %}<p><a href="/findings/{{ item.id }}">Finding {{ item.id[:8] }}</a> · {{ item.signals|join(' · ')|replace('_',' ') }}</p>
+  {% else %}<p>No proposed investigations in this window.</p>{% endfor %}
+</section>
+{% elif shadow %}<p class="notice">Shadow evaluation {{ shadow.status|replace('_',' ') }} at {{ shadow.at|utc }}. No partial results shown.</p>
+{% else %}<p class="notice">Waiting for the insight worker. Evaluation runs hourly when the backlog permits.</p>{% endif %}
+{% endblock %}

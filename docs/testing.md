@@ -1,4 +1,14 @@
-# Verification report - 0.1.0a32
+# Verification report - 0.1.0a33
+
+## Live binary review and isolated promotion shadow
+
+Synthetic tests cover migration from a v4-shaped findings table, distinct launch
+contexts, retained evidence, stale previews, role and CSRF checks, explicit
+approval expiry and revocation, historical lookups, workflow recurrence, shadow
+failure isolation and counts-only exports. A local synthetic SQLite upgrade of
+12,479 findings preserved every row and produced 5,258 review cards for that
+constructed distribution. Production impact and detection recall remain unverified.
+Use the [upgrade guide](binary-review.md) before deploying.
 
 ## Backlog report v2 (0.1.0a32)
 

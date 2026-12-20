@@ -47,6 +47,8 @@ class Lead:
     reason: str
     peer_match: bool
     partial: bool
+    detector: str
+    auto_expected: bool
     arrival_eligible: bool
     flags_known: bool
 
@@ -100,7 +102,7 @@ def _lead(row):
     return Lead(row.host_id, row.created, row.first_seen, row.state, row.closed, key, name,
                 parent_guid, sha, reason,
                 peer.get("available") is True and type(support) is int and support > 0,
-                partial, arrival_eligible, flags_known)
+                partial, row.detector, "binary_approval" in evidence, arrival_eligible, flags_known)
 
 
 def _partition(rows, key):
@@ -394,7 +396,7 @@ def _replay(rows, recent, start_day):
                 continue
             when = r.created
             if mode == "prior_expected":
-                if r.state != "expected" or r.closed is None or not r.created <= r.closed:
+                if r.auto_expected or r.state != "expected" or r.closed is None or not r.created <= r.closed:
                     continue
                 when = r.closed
             if oldest <= when < end:
@@ -412,7 +414,7 @@ def _prior_decisions(rows):
     # Descriptive overlap only. No assumption that a decision is still valid.
     earliest = {}
     for r in rows:
-        if r.state == "expected" and r.closed is not None and r.reason == "eligible":
+        if not r.auto_expected and r.state == "expected" and r.closed is not None and r.reason == "eligible":
             key = (r.family, r.name, r.sha)
             earliest[key] = min(earliest.get(key, r.closed), r.closed)
     return sum(r.reason == "eligible" and r.state in OPEN and
@@ -487,4 +489,8 @@ def analyze_backlog(config, clock=None):
             rows = _read(conn, start_day)
     finally:
         engine.dispose()
-    return _report(rows, start_day)
+    result = _report(rows, start_day)
+    from .promotion_shadow import evaluate
+    result["promotion_shadow"], _ = evaluate(
+        [r for r in rows if r.detector == "DS-BEH-001"], start_day + DAYS)
+    return result

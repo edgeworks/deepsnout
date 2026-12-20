@@ -27,6 +27,10 @@ paths, filenames, namespaces, commands, source pointers, addresses, GUIDs, hashe
 exact dates, identifiers and free text. Exact volumes and small counts can still
 reveal operational information. This is not differential privacy.
 
+As of v0.1.0a33 the additional `promotion_shadow` section includes only
+[shadow evaluation counts](binary-review.md#shadow-only). Automatic matches do
+not count as analyst decisions in the historical replay.
+
 ## Report version 2
 
 Use the same command to generate the expanded report. Start with

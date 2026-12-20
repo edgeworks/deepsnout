@@ -562,7 +562,7 @@ def tick(engine, config, guard=lambda: None):
                 and now() - max(peer_updated, peer_attempted) >= 3600):
             enqueue(db, "peer_groups", {"origin": "scheduler"})
         quality_snapshot = db.get(State, QUALITY_STATE_KEY)
-        quality_updated = quality_snapshot.value.get("updated_at", 0) if quality_snapshot else 0
+        quality_updated = (quality_snapshot.value or {}).get("updated_at", 0) if quality_snapshot else 0
         quality_attempt = db.get(State, QUALITY_ATTEMPT_KEY)
         quality_attempted = quality_attempt.value.get("at", 0) if quality_attempt else 0
         # Delay the hourly diagnostic while source backlog is being processed.
@@ -784,6 +784,22 @@ def tick_analysis(engine, config, guard=lambda: None, shards=None, cache=None):
     return False
 
 
+def refresh_promotion_shadow(engine, stamp):
+    """Use an isolated transaction. A shadow failure cannot roll back live analysis."""
+    from .promotion_shadow import snapshot
+    from .backlog import ScanLimit
+    try:
+        with transaction(engine) as db:
+            report = snapshot(db, stamp)
+    except ScanLimit:
+        report = dict(at=stamp, status="over_limit")
+    except Exception:
+        LOG.exception("Shadow promotion evaluation failed")
+        report = dict(at=stamp, status="failed")
+    with transaction(engine) as db:
+        set_state(db, "promotion_shadow", report)
+
+
 def tick_insight(engine, config, guard=lambda: None):
     """Run expensive fleet discovery only when spare analytical capacity exists."""
     from .pipeline import queued_metrics
@@ -805,7 +821,7 @@ def tick_insight(engine, config, guard=lambda: None):
                     stamp - max(peer_updated, peer_attempted) >= 3600):
                 enqueue(db, "peer_groups", {"origin": "scheduler"})
             quality_state = db.get(State, QUALITY_STATE_KEY)
-            quality_updated = quality_state.value.get("updated_at", 0) if quality_state else 0
+            quality_updated = (quality_state.value or {}).get("updated_at", 0) if quality_state else 0
             quality_attempt = db.get(State, QUALITY_ATTEMPT_KEY)
             quality_attempted = quality_attempt.value.get("at", 0) if quality_attempt else 0
             if (db.scalar(select(func.count()).select_from(Finding)) and
@@ -817,6 +833,11 @@ def tick_insight(engine, config, guard=lambda: None):
         operator = next((j for j in jobs if isinstance(j.payload, dict)
                          and j.payload.get("origin") == "operator"), None)
         job = operator or (jobs[0] if jobs and not busy else None)
+        shadow = db.get(State, "promotion_shadow")
+        due = not busy and (not shadow or stamp - shadow.value.get("at", 0) >= 3600)
+    if due and not operator:
+        guard()
+        refresh_promotion_shadow(engine, stamp)
     if not job:
         return False
     return run_job(engine, config, job.id, guard=guard,

@@ -1,5 +1,12 @@
 # Architecture and invariants
 
+## Binary review and promotion evaluation (0.1.0a33)
+
+[Schema v5](binary-review.md) adds a persistent finding context key and scoped
+approval policy. Live grouping is a projection over retained findings. The
+shadow snapshot is evaluated by the insight worker and never read by detectors.
+This supersedes older identity and migration notes below for DS-BEH-001.
+
 ## Modules
 
 `normalize.py`: untrusted source records -> versioned compact Event.

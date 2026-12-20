@@ -14,7 +14,7 @@ from .security import initialize_secrets, validate_password, PASSWORDS
 
 def main():
     parser = argparse.ArgumentParser(prog="deepsnout")
-    parser.add_argument("command", choices=["secrets", "init", "migrate-v2", "migrate-v3", "migrate-v4", "serve", "ingest-worker",
+    parser.add_argument("command", choices=["secrets", "init", "migrate-v2", "migrate-v3", "migrate-v4", "migrate-v5", "serve", "ingest-worker",
         "analysis-worker", "insight-worker", "setup-token",
         "worker-health", "reset-password", "version", "validate-cohorts",
         "retire-legacy-detectors", "analyze-backlog"])
@@ -87,6 +87,10 @@ def main():
     if args.command == "migrate-v3":
         from .db import migrate_v3
         print(migrate_v3(engine))
+        return
+    if args.command == "migrate-v5":
+        from .db import migrate_v5
+        print(migrate_v5(engine))
         return
     if args.command == "migrate-v4":
         from .db import migrate_v4

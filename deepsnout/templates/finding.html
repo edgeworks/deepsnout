@@ -1,5 +1,14 @@
 {% extends 'base.html' %}{% block title %}Finding &middot; DeepSnout{% endblock %}{% block content %}
 <a class="back" href="/">&larr; Investigation inbox</a><header class="page-heading"><div><div class="card-meta"><span class="badge {{ f.priority }}">{{ f.priority|capitalize }}</span><span>{{ f.detector }}</span>{% if host.namespace=='demo' %}<span class="badge demo">SYNTHETIC DEMO</span>{% endif %}<span>{{ f.state|capitalize }}</span></div><h1>{{ f.title }}</h1><p>{{ f.summary }}</p></div><a class="button" href="/findings/{{ f.id }}/export">Export evidence</a></header>
+{% if f.binary_key and f.state in ('new','investigating','malicious') %}
+<p><a class="button" href="/binary-reviews/{{ f.binary_key }}">Review matching binary context</a></p>
+{% endif %}
+{% if f.evidence.binary_history %}
+<p class="muted">Matching binary and launch context in the preceding 28 days ·
+{% if f.evidence.binary_history.previous_event %}{{ f.evidence.binary_history.previous_event|utc }} on {{ "this endpoint" if f.evidence.binary_history.previous_on_same_host else "another endpoint" }}
+{% else %}no earlier retained finding{% endif %}</p>
+{% endif %}
+{% if f.evidence.binary_approval %}<p class="notice">Matched a binary approval issued {{ f.evidence.binary_approval|utc }}. Current disposition shown above.</p>{% endif %}
 <div class="detail-layout"><div><section class="panel"><h2>Why this surfaced</h2>{% set e=f.evidence %}{% if e.current is defined %}
 <p><strong>{{ e.app }}</strong> exceeded its own prior reference in two consecutive {{ e.window_minutes }}-minute windows. Destination counts are approximate, not a count of malicious sites.</p><div class="comparison"><div><small>Prior median</small><strong>{{ e.baseline_median }}</strong></div><div><small>Prior 95th percentile</small><strong>{{ e.baseline_p95 }}</strong></div><div><small>Previous window</small><strong>{{ e.previous }}</strong></div><div class="accent"><small>Current window</small><strong>{{ e.current }}</strong></div></div>
 <dl><dt>Reference coverage</dt><dd>{{ e.baseline_windows }} active windows over {{ e.baseline_days_observed }} observed days</dd><dt>Reference cutoff</dt><dd>{{ e.reference_before|utc }} (current day excluded)</dd><dt>Comparison measure</dt><dd>{{ 'Registrable-domain groups' if e.metric=='domain' else 'External destination IP diversity' }}</dd><dt>Review threshold</dt><dd>More than {{ e.threshold }} groups in each of two adjacent windows</dd></dl><h3>Bounded examples</h3><p class="muted">Illustrative destinations, not a threat list.</p><div class="chips">{% for sample in e.samples %}<code>{{ sample }}</code>{% endfor %}</div>

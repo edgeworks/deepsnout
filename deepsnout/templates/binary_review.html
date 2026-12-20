@@ -1,0 +1,41 @@
+{% extends 'base.html' %}{% block title %}Binary review · DeepSnout{% endblock %}
+{% block content %}
+<a class="back" href="/">&larr; Investigation inbox</a>
+<header class="page-heading"><div>
+  <p class="eyebrow">BINARY REVIEW · DS-BEH-001</p>
+  <h1>{{ scope.parent }} · {{ scope.location }}</h1>
+  <p>{{ scope.namespace }} · {{ scope.category|replace('_',' ') }} · No positive command flags</p>
+  <code>{{ scope.sha256 }}</code>
+</div></header>
+<section class="stats">
+  <div><span>Open findings</span><strong>{{ size }}</strong><small>{{ hosts }} endpoints</small></div>
+  <div><span>Created in 28 days</span><strong>{{ recent[0] }}</strong><small>Includes retained closed findings</small></div>
+  <div><span>Endpoints in 28 days</span><strong>{{ recent[1] }}</strong><small>Earliest event in sample · {{ recent[2]|utc }}</small></div>
+</section>
+<section class="panel">
+  <h2>Member evidence</h2>
+  <p>These executions share a binary and launch context. Names, paths and hosts may differ. Inspect individual findings before approval.</p>
+  <div class="table-wrap"><table><thead><tr><th>Last seen</th><th>Endpoint</th><th>Image</th><th>Occurrences</th><th>State</th></tr></thead><tbody>
+  {% for f,h in members %}
+    <tr><td>{{ f.last_seen|utc }}</td><td>{{ h.name }}</td><td><a href="/findings/{{ f.id }}">{{ f.evidence.process.image or f.evidence.process.app }}</a></td><td>{{ f.occurrences }}</td><td>{{ f.state }}</td></tr>
+  {% endfor %}
+  </tbody></table></div>
+  <div class="pagination">{% if page>1 %}<a href="?page={{ page-1 }}">&larr; Previous</a>{% endif %}<span>Page {{ page }}</span>{% if page*75<size %}<a href="?page={{ page+1 }}">Next &rarr;</a>{% endif %}</div>
+</section>
+{% if blocked %}<p class="notice">This family contains a protected finding. Bulk approval is unavailable.</p>
+{% elif user.role in ('admin','analyst') %}
+<section class="panel">
+  <h2>Approve all {{ size }} open members across all pages</h2>
+  <p>Future approval also covers new filenames and endpoints within this namespace. Only the exact hash, parent basename, location class and trigger above qualify. Changed command flags are excluded. Future matches remain in Expected.</p>
+  <form method="post" action="/binary-reviews/{{ key }}/approve">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="token" value="{{ token }}">
+    <label>Review reason<input name="reason" required minlength="10" maxlength="500"></label>
+    <label>Scope<select name="days"><option value="0">Reviewed findings only</option>
+      {% for days in [7,14,28] %}<option value="{{ days }}">Also expect matching arrivals for {{ days }} days</option>{% endfor %}
+    </select></label>
+    <label>Type MARK EXPECTED<input name="confirm" autocomplete="off" required></label>
+    <button class="primary">Mark {{ size }} findings expected</button>
+  </form>
+</section>
+{% endif %}
+{% endblock %}
