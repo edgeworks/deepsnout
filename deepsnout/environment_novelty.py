@@ -10,7 +10,7 @@ reports cohort quality and coverage limitations, rather than a fake probability
 of compromise. All lookups are cached per ingestion batch where possible.
 """
 import math
-from sqlalchemy import select, func
+from sqlalchemy import select, func, tuple_
 
 from .db import BehaviorDay, Coverage, Host, State
 
@@ -40,6 +40,41 @@ def _host_count(db, namespace, first_day, last_day, cache):
                              .where(Host.namespace == namespace, Coverage.event_id == 1,
                                     Coverage.day >= first_day, Coverage.day < last_day))
     return active[key]
+
+
+def prime_fleet_counts(db, namespace, candidates, day, cfg, cache):
+    """Warm only prior-day support for locally new, established executions."""
+    if not cfg.behavioral_enabled or not candidates:
+        return
+    first = day - cfg.baseline_days
+    active = _host_count(db, namespace, first, day, cache)
+    if active < cfg.behavioral_min_fleet_hosts:
+        return
+    apps = {app for app, _, _ in candidates if app not in UNKNOWN_APPS}
+    if not apps:
+        return
+    columns = (BehaviorDay.app, BehaviorDay.parent, BehaviorDay.location)
+    shared = (Host.namespace == namespace, BehaviorDay.day >= first, BehaviorDay.day < day)
+
+    def support(keys):
+        return (select(*keys, func.count(func.distinct(BehaviorDay.host_id)))
+                .select_from(BehaviorDay).join(Host, BehaviorDay.host_id == Host.id)
+                .where(*shared).group_by(*keys))
+
+    counts = dict(db.execute(support(columns[:1]).where(BehaviorDay.app.in_(apps))).all())
+    values = cache.setdefault("fleet_app", {})
+    for app in apps:
+        values[namespace, app, first, day] = counts.get(app, 0)
+    patterns = {(app, parent, location) for app, parent, location in candidates
+                if counts.get(app, 0) >= max(cfg.behavioral_min_common_app_hosts,
+                                             math.ceil(active * 0.03))
+                and parent not in UNKNOWN_PARENTS and location != "unknown"}
+    if patterns:
+        observed = {(a, p, loc): n for a, p, loc, n in db.execute(
+            support(columns).where(tuple_(*columns).in_(patterns)))}
+        values = cache.setdefault("fleet_pattern", {})
+        for pattern in patterns:
+            values[namespace, *pattern, first, day] = observed.get(pattern, 0)
 
 
 def _app_support(db, namespace, app, first_day, last_day, cache):

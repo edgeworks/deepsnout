@@ -1,7 +1,7 @@
 # Deployment and operator boundary
 
 `docker compose up --build -d` provisions random application/DB secrets, PostgreSQL,
-schema v1, the Python web/worker services and a bundled Caddy edge. Retrieve first-run
+schema v5, the Python web/worker services and a bundled Caddy edge. Retrieve first-run
 protection with `docker compose exec web deepsnout setup-token`, then create the
 administrator in the GUI. Setup refuses to run again after an account exists.
 
@@ -10,7 +10,8 @@ and investigation are GUI operations. Host installation, network firewalling,
 infrastructure backup and disaster recovery remain host-administrator tasks. No
 container shell/control is exposed by the web interface.
 
-One worker only. Its PostgreSQL advisory lock excludes replicas. One web process
+Run one ingest worker, one insight worker and one analysis worker per shard.
+PostgreSQL advisory locks exclude overlapping writers. One web process
 is also recommended; login throttling is process-local. Web/worker run as UID10001
 with read-only root filesystems and dropped capabilities. Secret initialization
 uses root only to create/chown files. PostgreSQL uses its standard container startup
@@ -18,6 +19,54 @@ in a thin derived image. Bootstrap scripts are copied into that image with expli
 read permissions; they are not bind-mounted from the host checkout. A separate
 bootstrap admin secret is mounted only in the DB service; the application role is
 not a PostgreSQL superuser and cannot create other databases or roles.
+
+## Upgrade from a34
+
+Keep the same Compose directory, database, volumes, exported proxy variables and
+.env file. The existing observation budget is preserved. No schema migration,
+ingest restart or checkpoint reset is needed. The shared application image is
+built once. Wait for any manual analysis job to finish before stopping writers.
+The ingest service can continue collecting on its existing image.
+
+```bash
+(
+  set -eu
+  git switch main
+  git -c http.proxy="$HTTPS_PROXY" pull --ff-only origin main
+  sudo --preserve-env=HTTP_PROXY,HTTPS_PROXY,NO_PROXY \
+    docker compose --progress=plain build \
+      --build-arg HTTP_PROXY --build-arg HTTPS_PROXY --build-arg NO_PROXY web
+  sudo docker compose stop analysis-worker analysis-worker-b
+  sudo docker compose up -d --no-deps --no-build --force-recreate \
+    web analysis-worker analysis-worker-b analysis-worker-c analysis-worker-d
+  sudo docker compose exec -T web deepsnout version
+  sudo docker compose ps
+)
+```
+
+The old pair owned 0/2 and 1/3. The new services in the order above own
+0, 1, 2 and 3 separately. All four use the original host hash, shard locks
+and cursors. The two additional processes require CPU, memory and database
+connections. Check all four heartbeats in Operations and monitor disk space,
+live lag and failed batches. Avoid running mixed analysis versions. If rollback
+is necessary, stop and remove all four analysis **containers** while the a35
+Compose file is present, then restore a34 and rebuild and start its original
+pair and web. Preserve volumes. On a subsequent upgrade the receipt counter
+is rebuilt from committed data when analysis starts.
+
+Operations estimates time from the net decrease of each shard over 2 to 15
+complete minutes. It uses the longest estimate and omits it on failure,
+insufficient history, recent inactivity or a queue that is growing on any
+nonempty shard. Changing backfill volume can change the estimate significantly.
+The authenticated counts-only pipeline endpoint exposes the same per-shard
+values under `analysis.shards`.
+
+Analysis rechecks the queue after each committed chunk. Automatic retries are
+limited to PostgreSQL serialization failures, deadlocks and unavailable locks
+(40001, 40P01, 55P03) at the same offset after 5, 15 and 45 seconds.
+Live work still preempts delayed backfill. Other errors and exhausted retries
+remain visible for operator investigation. An old failed batch still requires
+manual review.
 
 ## Browser-facing HTTPS
 
@@ -182,7 +231,7 @@ required by your host. Back up first if you have already stored application data
 
 ```sh
 git pull --ff-only
-docker compose stop web worker init
+docker compose stop web ingest-worker insight-worker analysis-worker analysis-worker-b analysis-worker-c analysis-worker-d init
 docker compose build db
 docker compose up -d db
 ```

@@ -7,6 +7,7 @@ from sqlalchemy import select, func, text, delete
 from .db import (transaction, Source, Job, State, Host, Coverage, Process, BehaviorDay,
                  Window, Finding, Expectation, BatchReceipt, Seen, now, set_state, audit)
 from .normalize import Event, digest
+from . import receipt_capacity
 from .engine import ingest, evaluate_windows, maintenance
 from .peer_groups import refresh_peer_groups
 from .finding_quality import refresh_finding_quality, ATTEMPT_KEY as QUALITY_ATTEMPT_KEY, STATE_KEY as QUALITY_STATE_KEY
@@ -470,6 +471,7 @@ def run_job(engine, config, job_id, client_factory=SplunkClient, guard=lambda: N
                 db.execute(delete(Host).where(Host.namespace == "demo"))
                 db.execute(delete(BatchReceipt).where(BatchReceipt.namespace == "demo"))
                 db.execute(delete(Seen).where(Seen.namespace == "demo"))
+                receipt_capacity.invalidate(db)
                 result = {"demo_endpoints_removed": count}
             if kind == "maintenance":
                 result = {"deleted": maintenance(db)}
@@ -729,7 +731,7 @@ def tick_ingest(engine, config, guard=lambda: None):
 
 def tick_analysis(engine, config, guard=lambda: None, shards=None, cache=None):
     """Host-sharded detector lanes; one bounded chunk per loop iteration."""
-    from .pipeline import next_pending_batch, process_next_batch, queued_metrics
+    from .pipeline import process_next_batch, queued_metrics
     shards = tuple(range(4)) if shards is None else tuple(shards)
     role_name = "analysis_" + "_".join(map(str, shards))
     _role_heartbeat(engine, role_name, "idle")
@@ -755,17 +757,13 @@ def tick_analysis(engine, config, guard=lambda: None, shards=None, cache=None):
                 from .pipeline import prune_finished_batches
                 prune_finished_batches(db)
 
-    with transaction(engine) as db:
-        batch = next_pending_batch(db, shards=shards)
-        batch_id = batch.id if batch else None
-        snapshot = queued_metrics(db) if not batch_id else None
-    if batch_id:
-        def report(stage, detail=None):
-            guard()
-            _role_heartbeat(engine, role_name, stage, detail)
-        return process_next_batch(
-            engine, progress=report, max_chunks=1,
-            shards=shards, cache=cache)
+    def report(stage, detail=None):
+        guard()
+        _role_heartbeat(engine, role_name, stage, detail)
+
+    if process_next_batch(engine, progress=report, max_chunks=1,
+                          shards=shards, cache=cache):
+        return True
 
     if not primary:
         return False
@@ -778,8 +776,8 @@ def tick_analysis(engine, config, guard=lambda: None, shards=None, cache=None):
         return run_job(engine, config, job_id, guard=guard,
                        heartbeat_key="worker_" + role_name)
     # A global sweep is safe only after all staged analysis is caught up.
-    if snapshot and snapshot["pending_events"] == 0:
-        with transaction(engine) as db:
+    with transaction(engine) as db:
+        if queued_metrics(db)["pending_events"] == 0:
             evaluate_windows(db, limit=200)
     return False
 
@@ -865,6 +863,10 @@ def run_role(engine, config, role, shards=None):
     cache = {}
     with worker_lock(engine, config, role=lock_name) as guard:
         LOG.info("DeepSnout %s worker started shards=%s", role, shard_set)
+        if role == "analysis":
+            # Rebuild lazily after upgrades or an offline database restore.
+            with transaction(engine) as db:
+                receipt_capacity.invalidate(db)
         # Only the primary analysis worker recovers operator jobs. Another
         # analysis replica restarting must not fail an active primary job.
         if owns_global_jobs:
@@ -899,4 +901,5 @@ def run_role(engine, config, role, shards=None):
             except Exception:
                 LOG.exception("%s worker tick failed", worker_name)
                 busy = False
-            time.sleep(1 if busy else 3)
+            if not (role == "analysis" and busy):
+                time.sleep(1 if busy else 3)

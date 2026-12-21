@@ -1,19 +1,21 @@
 """Deterministic findings from contextual novelty and behavioral change.
 
-One analysis writer. Observation writes, batch receipts and Splunk checkpoints are
-committed together. Baselines use previous days, not the current activity itself.
+One analysis writer per host shard. Receipts and analysis cursors commit
+with their observations. Baselines use completed prior UTC days.
 """
 import ipaddress
 import math
 import statistics
-from sqlalchemy import select, func, delete, update
+from sqlalchemy import select, func, delete, update, tuple_
+from . import receipt_capacity
+from .receipt_capacity import CapacityError
 from .db import (Host, Coverage, Seen, BatchReceipt, Process, BehaviorDay, Window,
                  Finding, Expectation, Job, Audit, LoginSession, State,
                  policy, now, set_state)
 from .normalize import digest, VERSION
 from .features import Diversity, service_group
 from .peer_groups import peer_group_suppression_allowed
-from .environment_novelty import environment_novelty
+from .environment_novelty import environment_novelty, prime_fleet_counts
 from .finding_quality import matching_family_expectation
 from .binary_review import binary_key, active_approval
 from .db import BinaryApproval
@@ -29,10 +31,6 @@ UNUSUAL_PARENTS = {"winword.exe", "excel.exe", "outlook.exe", "powerpnt.exe",
 EXPECTABLE = {"DS-EXEC-002", "DS-BEH-001"}
 
 
-class CapacityError(RuntimeError):
-    pass
-
-
 def host_key(namespace, host):
     return digest(namespace, host)[:32]
 
@@ -42,15 +40,37 @@ def execution_context(e):
     return digest(e.app, e.parent, e.location, e.flags)
 
 
-def reference(db, host, context, app, ts, cfg):
+def _day_counts(db, pairs, day, cfg):
+    """Match the scalar reference queries for the requested hosts and contexts."""
+    hosts = {hid for hid, _ in pairs}
+    since = day - cfg.baseline_days
+    observed = dict(db.execute(select(Coverage.host_id, func.count(func.distinct(Coverage.day)))
+        .where(Coverage.host_id.in_(hosts), Coverage.event_id == 1,
+               Coverage.day >= since, Coverage.day < day).group_by(Coverage.host_id)).all())
+    familiar = {(hid, ctx): n for hid, ctx, n in db.execute(
+        select(BehaviorDay.host_id, BehaviorDay.context, func.count())
+        .where(tuple_(BehaviorDay.host_id, BehaviorDay.context).in_(pairs),
+               BehaviorDay.day >= since, BehaviorDay.day < day)
+        .group_by(BehaviorDay.host_id, BehaviorDay.context))}
+    current = dict(db.execute(select(BehaviorDay.host_id, func.count())
+        .where(BehaviorDay.host_id.in_(hosts), BehaviorDay.day == day)
+        .group_by(BehaviorDay.host_id)).all())
+    return observed, familiar, current
+
+
+def reference(db, host, context, app, ts, cfg, *, counts=None):
     day = int(ts) // DAY
     since = day - cfg.baseline_days
-    observed = db.scalar(select(func.count(func.distinct(Coverage.day))).where(
-        Coverage.host_id == host.id, Coverage.event_id == 1,
-        Coverage.day >= since, Coverage.day < day)) or 0
-    familiar = db.scalar(select(func.count()).select_from(BehaviorDay).where(
-        BehaviorDay.host_id == host.id, BehaviorDay.context == context,
-        BehaviorDay.day >= since, BehaviorDay.day < day)) or 0
+    if counts is None:
+        observed = db.scalar(select(func.count(func.distinct(Coverage.day))).where(
+            Coverage.host_id == host.id, Coverage.event_id == 1,
+            Coverage.day >= since, Coverage.day < day)) or 0
+        familiar = db.scalar(select(func.count()).select_from(BehaviorDay).where(
+            BehaviorDay.host_id == host.id, BehaviorDay.context == context,
+            BehaviorDay.day >= since, BehaviorDay.day < day)) or 0
+    else:
+        observed = counts[0].get(host.id, 0)
+        familiar = counts[1].get((host.id, context), 0)
     eligible, seen = 0, 0
     suppressive = False
     if host.cohort != "unassigned":
@@ -238,26 +258,30 @@ def ingest(db, events, namespace="default", batch_id=None, clock=None, cohort="u
     if batch_id and db.get(BatchReceipt, batch_id):
         report["duplicates"], report["batch_replay"] = len(events), True
         return report
-    existing_count = db.scalar(select(func.count()).select_from(Seen)) or 0
-    if existing_count >= cfg.maximum_receipts:
-        db.execute(delete(Seen).where(Seen.received < clock - cfg.dedup_hours * 3600))
-        existing_count = db.scalar(select(func.count()).select_from(Seen)) or 0
-    # Conservative reservation bounds a batch before any observation is written.
-    if existing_count + len(events) > cfg.maximum_receipts:
-        raise CapacityError("Event-deduplication capacity reached. Run retention or raise the capacity in Settings. "
-                            "The batch/checkpoint was not committed.")
+    receipt_capacity.check_capacity(db, cfg, clock, len(events))
     hosts, processes, coverage, behaviors, windows, sketches = {}, {}, {}, {}, {}, {}
     refs, context_counts = {}, {}
     environment_cache = {"behavioral_counts": {}}
     behavioral_counts = environment_cache["behavioral_counts"]
     historical_ref_keys = set()
     ids = [digest(namespace, e.id) for e in events]
+    new_receipts = []
     known = set()
     for offset in range(0, len(ids), 500):
         known.update(db.scalars(select(Seen.id).where(Seen.id.in_(ids[offset:offset + 500]))))
 
     if on_progress:
         on_progress(0, len(events))
+    # Delay prefetch until the first accepted execution of each UTC day.
+    # Prior-day writes in a mixed-day chunk must be visible. Large manual
+    # imports use the scalar path to bound SQL parameter counts.
+    targets = {}
+    day_counts = {}
+    if not historical and len(events) <= 400:
+        for e in events:
+            if e.event_id == 1:
+                targets.setdefault(int(e.ts) // DAY, {})[
+                    host_key(namespace, e.host), execution_context(e)] = (e.app, e.parent, e.location)
     if not historical:
         # Live-mode was doing multiple SELECTs for almost every observation,
         # including repeated Host, Process, Coverage, BehaviorDay and Window
@@ -347,7 +371,7 @@ def ingest(db, events, namespace="default", batch_id=None, clock=None, cohort="u
             report["future"] += 1
             continue
         known.add(receipt)
-        db.add(Seen(id=receipt, namespace=namespace, received=clock))
+        new_receipts.append(dict(id=receipt, namespace=namespace, received=clock))
         hid = host_key(namespace, e.host)
         if hid not in hosts:
             hosts[hid] = None if historical else db.get(Host, hid)
@@ -383,11 +407,10 @@ def ingest(db, events, namespace="default", batch_id=None, clock=None, cohort="u
         if e.guid and not historical:
             pkey = digest(hid, e.guid)
             if pkey not in processes:
-                processes[pkey] = db.get(Process, pkey)
-                if processes[pkey] is None:
-                    processes[pkey] = Process(id=pkey, host_id=hid, guid=e.guid, last_seen=e.ts,
+                # Existing process rows were already loaded in bulk.
+                processes[pkey] = Process(id=pkey, host_id=hid, guid=e.guid, last_seen=e.ts,
                         app=e.app, location=e.location, context="", metadata_json={}, network={})
-                    db.add(processes[pkey])
+                db.add(processes[pkey])
             proc = processes[pkey]
             proc.last_seen = max(proc.last_seen, e.ts)
         elif e.guid:
@@ -402,8 +425,18 @@ def ingest(db, events, namespace="default", batch_id=None, clock=None, cohort="u
                 ref = {"historical_backfill": True, "reference_days": cfg.baseline_days,
                        "reference_before": day * DAY}
             else:
+                if day in targets and day not in day_counts:
+                    counts = _day_counts(db, list(targets[day]), day, cfg)
+                    day_counts[day] = counts
+                    candidates = {pattern for (host_id, context), pattern in targets[day].items()
+                                  if counts[0].get(host_id, 0) >= cfg.minimum_days
+                                  and (host_id, context) not in counts[1]}
+                    prime_fleet_counts(db, namespace, candidates, day, cfg, environment_cache)
+                    for host_id, _ in targets[day]:
+                        context_counts[host_id, day] = counts[2].get(host_id, 0)
                 if rkey not in refs:
-                    refs[rkey] = reference(db, host, ctx, e.app, e.ts, cfg)
+                    refs[rkey] = reference(db, host, ctx, e.app, e.ts, cfg,
+                                           counts=day_counts.get(day))
                 ref = refs[rkey]
                 if baseline_incomplete:
                     ref = {**ref, "historical_reference_incomplete": True}
@@ -502,6 +535,10 @@ def ingest(db, events, namespace="default", batch_id=None, clock=None, cohort="u
     for key, sketch in sketches.items():
         w = windows[key]
         w.sketch, w.distinct_count = sketch.encode(), sketch.estimate()
+    # In-chunk duplicates were already handled in known. Bulk insert in this
+    # same transaction to avoid autoflushing one receipt per reference query.
+    if new_receipts:
+        db.execute(Seen.__table__.insert(), new_receipts)
     if batch_id:
         db.add(BatchReceipt(id=batch_id, namespace=namespace, received=clock))
     # Persist only aggregated, non-identifying gate counts, transactionally
@@ -529,6 +566,7 @@ def ingest(db, events, namespace="default", batch_id=None, clock=None, cohort="u
         set_state(db, counter_state_key, {
             "schema": 1, "by_day": retained, "last_updated": clock})
     db.flush()
+    receipt_capacity.account(db, report["accepted"], len(events), cfg.maximum_receipts)
     set_state(db, last_ingest_state_key,
               {**report, "at": clock, "namespace": namespace})
     return report
@@ -560,5 +598,6 @@ def maintenance(db, clock=None):
     counts = {}
     for model, predicate in operations:
         counts[model.__tablename__] = db.execute(delete(model).where(predicate)).rowcount
+    receipt_capacity.invalidate(db)
     set_state(db, "last_maintenance", {"at": clock, "deleted": counts})
     return counts

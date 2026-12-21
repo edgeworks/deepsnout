@@ -466,7 +466,7 @@ def test_finding_quality_requires_session_and_write_role(engine, config, browser
 
 
 
-def test_operations_show_three_workers_and_safe_analysis_backlog(browser, engine):
+def test_operations_show_shard_workers_and_safe_analysis_backlog(browser, engine):
     from deepsnout.pipeline import stage_observations
     from conftest import evt, CLOCK
     with transaction(engine) as db:
@@ -477,8 +477,9 @@ def test_operations_show_three_workers_and_safe_analysis_backlog(browser, engine
     page = browser.get("/operations")
     assert page.status_code == 200
     assert "Ingest worker" in page.text
-    assert "Detection · shards 0/2" in page.text
-    assert "Detection · shards 1/3" in page.text
+    for i in range(4):
+        assert f"Detection · shard {i}" in page.text
+    assert "Analysis throughput" in page.text
     assert "Insight worker" in page.text
     assert "1</strong>" in page.text
     assert "Recently collected analysis batches" in page.text
@@ -486,6 +487,8 @@ def test_operations_show_three_workers_and_safe_analysis_backlog(browser, engine
     assert response.status_code == 200
     metrics = response.json()
     assert metrics["pending_batches"] == 1
+    assert sum(r["remaining"] for r in metrics["analysis"]["shards"]) == 1
+    assert metrics["analysis"]["eta_seconds"] is None
     assert metrics["pending_events"] == 1
     assert metrics["raw_observation_names_included"] is False
     assert "workstation.example" not in response.text

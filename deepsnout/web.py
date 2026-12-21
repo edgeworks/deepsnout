@@ -25,6 +25,7 @@ from .normalize import parse_payload, digest
 from .splunk import SplunkSettings, validate_url
 from .worker import enqueue
 from .pipeline import queued_metrics, retry_failed_batch
+from .analysis_progress import analysis_progress
 from .engine import EXPECTABLE
 from .finding_table import finding_csv, finding_table_row
 from .finding_quality import (finding_quality_state, metrics_from_snapshot,
@@ -881,18 +882,22 @@ def create_app(config=None):
         with transaction(engine) as db:
             login_user(request, db)
             metrics = queued_metrics(db)
-            workers = {}
-            for role, key in (
-                    ("ingest", "worker_ingest"),
-                    ("analysis_0_2", "worker_analysis_0_2"),
-                    ("analysis_1_3", "worker_analysis_1_3"),
-                    ("insight", "worker_insight")):
-                state = db.get(State, key)
-                value = state.value if state else {}
-                workers[role] = {
-                    "last_heartbeat": value.get("heartbeat"),
-                    "state": value.get("state"),
-                }
+            metrics["analysis"] = analysis_progress(db)
+
+            def heartbeat(role):
+                row = db.get(State, "worker_" + role)
+                data = row.value if row else {}
+                return {"last_heartbeat": data.get("heartbeat"), "state": data.get("state")}
+
+            workers = {role: heartbeat(role) for role in ("ingest", "insight")}
+            shards = metrics["analysis"]["shards"]
+            for entry in shards:
+                entry.update(heartbeat(f"analysis_{entry['shard']}"))
+            # Older clients check these group heartbeats. Report the least
+            # recent member so a stopped process isn't hidden by a busy one.
+            for a, b in ((0, 2), (1, 3)):
+                older = min((shards[a], shards[b]), key=lambda r: r["last_heartbeat"] or 0)
+                workers[f"analysis_{a}_{b}"] = {k: older[k] for k in ("last_heartbeat", "state")}
             metrics["workers"] = workers
             metrics["raw_observation_names_included"] = False
             return JSONResponse(metrics)
@@ -970,6 +975,7 @@ def create_app(config=None):
             source_names={row.id:row.name for row in db.scalars(select(Source)).all()}
             logs=db.scalars(select(Audit).order_by(Audit.created.desc()).limit(60)).all()
             pipeline=queued_metrics(db)
+            pipeline["analysis"] = analysis_progress(db)
             staged=db.execute(
                 select(StagedBatch.id, StagedBatch.status, StagedBatch.event_count,
                        StagedBatch.processed, StagedBatch.collected_at,

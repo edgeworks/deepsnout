@@ -17,6 +17,9 @@
 </section>
 <section class="panel">
   <h2>What happened?</h2>
+  {% if batch.stats and batch.stats.get('retry_after') %}
+    <p>Automatic retry {{ batch.stats.retry_count }} of 3 due {{ batch.stats.retry_after|utc }}.</p>
+  {% endif %}
   {% if batch.last_error or failure %}
     <p class="notice danger">{{ batch.last_error or failure.exception_type or 'Analysis failed' }}</p>
   {% elif batch.status=='failed' %}
@@ -34,8 +37,8 @@
   {% if failure.hint %}<p class="muted">{{ failure.hint }}</p>{% endif %}
   <p class="muted">DeepSnout deliberately does not save raw exception messages or SQL parameters in the GUI because they may contain sensitive organization data. The complete exception and stack trace remain in the on-premises worker container logs. For older failures, even the structured stage and SQLSTATE may be unavailable.</p>
   <h3>Find the corresponding local logs</h3>
-  <p>For new failures, search for the exact batch ID. For failures recorded before this release, search both detector-worker logs around the failure period.</p>
-  <pre>sudo docker compose logs --since=24h analysis-worker analysis-worker-b | grep -F '{{ batch.id }}'</pre>
+  <p>For new failures, search for the exact batch ID. For failures recorded before this release, search the detector-worker logs around the failure period.</p>
+  <pre>sudo docker compose logs --since=24h analysis-worker analysis-worker-b analysis-worker-c analysis-worker-d | grep -F '{{ batch.id }}'</pre>
   {% if batch.status == 'failed' %}
   <form method="post" action="/analysis/batches/{{ batch.id }}/retry">
     <input type="hidden" name="csrf" value="{{ csrf }}">

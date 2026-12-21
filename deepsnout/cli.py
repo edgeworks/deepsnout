@@ -129,8 +129,14 @@ def main():
             if args.role == "analysis":
                 shards = tuple(sorted(set(int(v) for v in args.shards.split(","))))
                 key += "_" + "_".join(map(str, shards))
-            row = db.get(State, key)
-            healthy = row and now() - row.value.get("heartbeat", 0) < 600
+            def fresh(k):
+                row = db.get(State, k)
+                return bool(row and now() - row.value.get("heartbeat", 0) < 600)
+
+            healthy = fresh(key)
+            if args.role == "analysis" and len(shards) > 1:
+                # Also support checking a group of independently locked writers.
+                healthy = healthy or all(fresh(f"worker_analysis_{i}") for i in shards)
         sys.exit(0 if healthy else 1)
     elif args.command == "reset-password":
         if not args.username:

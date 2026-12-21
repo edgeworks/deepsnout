@@ -12,7 +12,7 @@
   </form>
 </header>
 <div class="stats">
-  {% for role,label in [('ingest','Ingest worker'),('analysis_0_2','Detection · shards 0/2'),('analysis_1_3','Detection · shards 1/3'),('insight','Insight worker')] %}
+  {% for role,label in [('ingest','Ingest worker'),('analysis_0','Detection · shard 0'),('analysis_1','Detection · shard 1'),('analysis_2','Detection · shard 2'),('analysis_3','Detection · shard 3'),('insight','Insight worker')] %}
   {% set status=states.get('worker_'+role,{}) %}
   {% set heartbeat=status.get('heartbeat',0) %}
   <div>
@@ -35,9 +35,28 @@
     <div><span>Failed analysis batches</span><strong class="{{ 'warn-text' if pipeline.failed_batches else 'good-text' }}">{{ pipeline.failed_batches }}</strong><small>Only affected lane/shard stops; collection continues. {% if pipeline.failed_batches %}<a href="#failed-analysis">Inspect failures</a>{% endif %}</small></div>
     <div><span>Retained observation storage</span><strong>{{ '%.2f GiB'|format(pipeline.stored_bytes/1073741824) }}</strong><small>Budget {{ '%.1f GiB'|format(pipeline.store_budget_bytes/1073741824) }} · {{ pipeline.store_retention_days }} days after analysis; not a disk-free measurement</small></div>
   </div>
-  <p class="muted">Live ingestion stays prioritized over historical catch-up. Collection atomically stores all host shards with its index-time cursor. Two detection workers analyze disjoint host partitions, giving live work priority between 400-event chunks. Analysis failures do not block collection unless the protected observation-store byte budget is reached.</p>
+  <p class="muted">Live ingestion stays prioritized over historical catch-up. Collection atomically stores all host shards with its index-time cursor. Four detection workers analyze disjoint host partitions, giving live work priority between 400-event chunks. Analysis failures do not block collection unless the protected observation-store byte budget is reached.</p>
   <details><summary>Last committed analysis cursors</summary><pre>{{ {'0':states.get('analysis_cursor:0',{}),'1':states.get('analysis_cursor:1',{}),'2':states.get('analysis_cursor:2',{}),'3':states.get('analysis_cursor:3',{})}|pretty }}</pre></details>
   <p class="muted"><a href="/api/pipeline/metrics">Counts-only pipeline status (authenticated)</a>. No raw observations are included.</p>
+</section>
+<section class="panel table-scroll">
+  <h2>Analysis throughput</h2>
+  {% set eta = pipeline.analysis.eta_seconds %}
+  <p>Estimated time to clear the queue <strong>{% if not pipeline.pending_events %}Queue empty{% elif eta %}{{ (eta/60)|round(0,'ceil')|int }} min{% else %}No stable estimate{% endif %}</strong></p>
+  <table>
+    <thead><tr><th>Host shard</th><th>Pending</th><th>Completed / s</th><th>Net decrease / s</th><th>Sample</th><th>Estimated time</th></tr></thead>
+    <tbody>
+    {% for s in pipeline.analysis.shards %}
+      <tr><td>{{ s.shard }}</td><td>{{ '{:,}'.format(s.remaining) }}</td>
+        <td>{{ s.events_per_second if s.events_per_second is not none else '—' }}</td>
+        <td>{{ s.net_drain_per_second if s.net_drain_per_second is not none else '—' }}</td>
+        <td>{{ s.minutes }} min</td>
+        <td>{% if s.failed_batches %}Check failure{% elif not s.remaining %}Clear{% elif s.eta_seconds %}{{ (s.eta_seconds/60)|round(0,'ceil')|int }} min{% elif s.minutes < 2 %}Measuring{% elif s.net_drain_per_second <= 0 %}No net decrease{% else %}Awaiting progress{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p class="muted">Based on up to 15 complete minutes of committed work minus arrivals. Negative values mean the queue grew. The slowest shard determines the estimate. Changes in input volume and event mix can shift it.</p>
 </section>
 <section class="panel table-scroll" id="failed-analysis">
   <h2>Failed analysis batches ({{ pipeline.failed_batches }})</h2>

@@ -6,9 +6,17 @@ DeepSnout turns existing endpoint telemetry into explainable investigation
 findings. It compares recent behavior with local history and suitable application
 peers rather than ranking computers by lifetime counts of rare hashes or IPs.
 
-**Status: 0.1.0a34, experimental local-first pilot.** Not a validated EDR, a SIEM, a
+**Status: 0.1.0a35, experimental local-first pilot.** Not a validated EDR, a SIEM, a
 production-capacity promise, or a probability-of-compromise model. Start with a
 limited source and known examples. See [the exact verification boundary](docs/testing.md).
+
+## Upgrade to v0.1.0a35
+
+From a34, follow the [proxy-aware worker cutover](docs/deployment.md#upgrade-from-a34).
+The Compose deployment assigns one analysis process to each of the existing
+four host shards. Stop both old writers before starting the four new ones.
+Schema 5, source checkpoints, detector thresholds and Phase 2 shadow mode stay
+unchanged. Operations shows the rate and estimated time per shard.
 
 ## Upgrade to v0.1.0a34
 
@@ -288,8 +296,7 @@ Each collected slice is normalized and split into four **stable host shards**
 within the same PostgreSQL transaction as its Splunk checkpoint. These are
 sensitive normalized events, not just summary counts; no material leaves the
 on-premises server. Live analysis has priority over background work at each
-400-event chunk boundary, while the two detector containers run disjoint host
-sets (0/2 and 1/3). Prior-day baseline evidence is explicitly marked
+400-event chunk boundary, with one detector container per shard since a35. Prior-day baseline evidence is explicitly marked
 incomplete on live events if historical backfill is still outstanding.
 
 Unlike v0.1.0a26, neither the event-count backlog nor a failed detector job
