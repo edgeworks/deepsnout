@@ -1,10 +1,11 @@
-# Binary reviews and shadow evaluation · v0.1.0a34
+# Binary reviews and shadow evaluation · v0.1.0a36
 
-## Update from v0.1.0a33 on schema 5
+## Update from v0.1.0a35 on schema 5
 
-No migration is needed. In the same Compose project with a running database and
-the usual exported proxy variables, update the web and insight services. The
-ingest and analysis workers can keep running. No detector or policy changed.
+Keep the Compose project, volumes, proxy environment, .env and current storage
+budget. No migration or source checkpoint change is required. Leave collection
+and insight running. Stop web and all four analysis workers together after the
+build so older workers cannot accept matches without the new decision link.
 
 ```bash
 (
@@ -14,17 +15,17 @@ ingest and analysis workers can keep running. No detector or policy changed.
   sudo --preserve-env=HTTP_PROXY,HTTPS_PROXY,NO_PROXY \
     docker compose --progress=plain build \
       --build-arg HTTP_PROXY --build-arg HTTPS_PROXY --build-arg NO_PROXY web
-  sudo docker compose up -d --no-deps --no-build --force-recreate web insight-worker
+  services=(web analysis-worker analysis-worker-b analysis-worker-c analysis-worker-d)
+  sudo docker compose stop -t 120 "${services[@]}"
+  sudo docker compose up -d --no-deps --no-build --force-recreate "${services[@]}"
   sudo docker compose exec -T web deepsnout version
   sudo docker compose ps
-  umask 077
-  sudo docker compose exec -T web deepsnout analyze-backlog > deepsnout-backlog-a34.json
 )
 ```
 
-The command evaluates current data immediately. The Binary approvals & shadow
-page waits for the next hourly snapshot. It shows the timestamp of the counts.
-For the new fields see [the export guide](backlog-analysis.md).
+Check for 0.1.0a36 and four detection heartbeats in Operations. Reload open
+review tabs. On a34 or a33 first follow the [shard cutover](deployment.md#upgrade-from-a34)
+and include insight-worker in the recreation if coming from a33.
 
 ## Upgrade from schema 4
 
@@ -43,8 +44,8 @@ commands assume an existing healthy database and exported proxy variables.
     docker compose --progress=plain build \
       --build-arg HTTP_PROXY --build-arg HTTPS_PROXY --build-arg NO_PROXY web
 
-  # All five application services share the same image.
-  services=(web ingest-worker analysis-worker analysis-worker-b insight-worker)
+  # All seven application services share the same image.
+  services=(web ingest-worker analysis-worker analysis-worker-b analysis-worker-c analysis-worker-d insight-worker)
   sudo docker compose stop -t 120 "${services[@]}"
   sudo docker compose run --rm --no-deps -T web migrate-v5
   sudo docker compose up -d --no-deps --no-build --force-recreate "${services[@]}"
@@ -61,7 +62,7 @@ Do not proceed past a failed migration. Check logs locally and fix the cause
 before retrying. To roll back after migration restore the coordinated pre-upgrade
 backup with the previous code and image. Older versions reject schema 5.
 
-Confirm version 0.1.0a34 and healthy services. Open the inbox and compare the
+Confirm version 0.1.0a36 and healthy services. Open the inbox and compare the
 review count with the underlying Findings table. Inspect individual members
 before applying any decision. After the insight worker runs, open **Binary
 approvals & shadow**. A stale snapshot can indicate worker pressure.
@@ -84,11 +85,25 @@ approvals & shadow**. A stale snapshot can indicate worker pressure.
   includes all open members regardless of age. Familiarity never approves a group.
 - Analysts and administrators can mark the reviewed set expected. The server
   rechecks scope, membership, state and occurrence counts. It rejects a stale
-  preview or a group containing protected findings. Current members only is the
-  default. Explicit future approval lasts 7, 14 or 28 days. It can cover a new
-  filename or endpoint but never a different binary key. Future matches remain
-  searchable as Expected and do not renew the rule. Revoke from Binary approvals.
-  Marking a member investigating or malicious revokes its matching rule.
+  preview or a group containing protected findings. The reason is optional
+  (up to 500 characters). One click approves all pages and opens the most recent
+  remaining eligible multi-member group, or the inbox when none remain.
+- The default includes matching arrivals for 28 days from approval, including
+  delayed observations processed in that window. Choose 7 days, 14 days or
+  reviewed findings only to narrow it. New filenames and endpoints can match
+  the same binary key. Matches remain searchable in Expected and do not extend
+  expiry. Investigating or malicious dispositions revoke the matching rule.
+- **Undo approval** is available after approval and in **Binary approvals &
+  shadow → Approval history**. It stops that decision's rule and reopens its
+  retained original and automatic findings, including after revocation or
+  expiry. Later analyst changes and replacement rules are preserved. When
+  two rows share a launch context, each remains reviewable and one receives
+  new occurrences. Undo cannot recover purged findings. Decision history
+  follows the 365-day audit retention period.
+- **Revoke future matches** in Active rules leaves existing dispositions
+  unchanged. Pre-a36 approvals support revocation only because they lack
+  explicit decision links. Broader filename family approvals and individual
+  expectations keep their existing workflow.
 - Existing exact and filename expectations remain independent. Legacy behavioral
   expectations require compatible reviewed binary evidence for the older broad
   identity. A previously hidden variant can therefore surface after upgrade.
@@ -127,7 +142,7 @@ report including the shadow metrics, use the existing command.
 
 ```bash
 umask 077
-sudo docker compose exec -T web deepsnout analyze-backlog > deepsnout-backlog-a34.json
+sudo docker compose exec -T web deepsnout analyze-backlog > deepsnout-backlog-a36.json
 ```
 
 The report retains exact aggregate volumes. Check your sharing policy. Do not

@@ -1,4 +1,13 @@
-# Verification report - 0.1.0a35
+# Verification report - 0.1.0a36
+
+## Binary approval workflow
+
+Synthetic browser and database tests cover the optional note, default scope,
+duration limits, navigation, protected groups, the last review, roles, CSRF,
+undo after revocation or expiry, replacement rules and later analyst decisions.
+Repeated contexts keep all retained findings. A PostgreSQL test overlaps a
+shard arrival with Undo. Existing stale-preview, migration and shadow tests
+remain in place. This does not measure analyst accuracy or production recall.
 
 ## Parallel analysis and backlog recovery
 

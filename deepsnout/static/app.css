@@ -19,3 +19,10 @@
 .findings-table .table-trigger{max-width:225px;color:#bbccdc}
 @media(max-width:1150px){.findings-table-filters{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:760px){.findings-table-filters{grid-template-columns:1fr}.findings-table-actions .actions{width:100%}}
+
+.binary-action,.decision-notice{display:flex;gap:14px;flex-wrap:wrap;align-items:end}
+.binary-action label{flex:1 1 220px;margin:0;min-width:0}
+.binary-action label:first-of-type{flex-basis:355px}
+.binary-action button{min-height:42px}
+.decision-notice{align-items:center;margin-bottom:18px}
+.decision-notice span{flex:1 1 300px}

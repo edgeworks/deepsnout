@@ -1,13 +1,15 @@
 """Live binary review. A shared digest groups evidence, never grants trust."""
+import json
 import re
 from sqlalchemy import case, func, select
 
-from .db import BinaryApproval, Finding, Host, audit, now, set_state
+from .db import Audit, BinaryApproval, Finding, Host, audit, now, set_state, uid
 from .normalize import command_features, digest
 
 DAY = 86400
 FLAGS = frozenset(command_features("", ""))
 OPEN = ("new", "investigating", "malicious")
+RECEIPT_PREFIX = "Binary review v1 "
 
 
 def binary_scope(namespace, evidence):
@@ -101,10 +103,35 @@ def review_page(db, key, page):
                 blocked=any(f.state != "new" or f.priority != "review" for f in summary))
 
 
-def approve(db, key, token, actor, reason, days):
+def next_review(db, previous):
+    """First remaining multi-member binary card in inbox order, excluding blocked groups."""
+    eligible = ((Finding.state == "new") & (Finding.priority == "review")
+                & (Finding.detector == "DS-BEH-001"))
+    return db.scalar(select(Finding.binary_key)
+        .where(Finding.binary_key != previous, Finding.state.in_(OPEN),
+               ~Finding.binary_key.in_(select(BinaryApproval.key).where(BinaryApproval.expires > now())))
+        .group_by(Finding.binary_key)
+        .having(func.count() > 1, func.sum(case((eligible, 0), else_=1)) == 0)
+        .order_by(func.max(Finding.last_seen).desc(), func.min(Finding.id)).limit(1))
+
+
+def lock_context(db, key, *, shared=False):
+    """Serialize a decision with arrivals, even when there is no timed rule to lock.
+
+    Shard writers share this lock. A web transaction changes only one context.
+    PostgreSQL's two-integer advisory keys are independent of the worker locks.
+    """
+    if key and db.get_bind().dialect.name == "postgresql":
+        lock = func.pg_advisory_xact_lock_shared if shared else func.pg_advisory_xact_lock
+        db.execute(select(lock(174220636, int(digest(key)[:7], 16))))
+
+
+def approve(db, key, token, actor, reason="", days=28, *, decision_id=None):
     reason = reason.strip()
-    if not 10 <= len(reason) <= 500 or days not in (0, 7, 14, 28):
-        raise ValueError("Provide a 10–500 character reason and a supported duration.")
+    if len(reason) > 500 or days not in (0, 7, 14, 28):
+        raise ValueError("Use at most 500 characters and select a supported duration.")
+    lock_context(db, key)
+    policy = db.get(BinaryApproval, key, with_for_update=True) if days else None
     rows = db.execute(_open(key).with_for_update(of=Finding)).all()
     if not rows or _token(key, rows) != token:
         raise ValueError("Membership or evidence changed. Reload the review.")
@@ -113,26 +140,34 @@ def approve(db, key, token, actor, reason, days):
                 or binary_key(namespace, f.evidence) != key):
             raise ValueError("Protected or mismatched member. No decisions changed.")
     stamp = now()
+    decision_id = decision_id or uid()
+    scope = binary_scope(rows[0][1], rows[0][0].evidence)
     if days:
-        policy = db.get(BinaryApproval, key, with_for_update=True)
         if policy and policy.expires > stamp:
             raise ValueError("Revoke the active approval before replacing it.")
         if not policy:
             policy = BinaryApproval(key=key)
             db.add(policy)
-        policy.scope = binary_scope(rows[0][1], rows[0][0].evidence)
+        policy.scope = dict(scope, decision_id=decision_id)
         policy.owner, policy.reason = actor, reason
         policy.created, policy.expires = stamp, stamp + days*DAY
     for f, _ in rows:
+        f.evidence = dict(f.evidence, binary_decision={"id": decision_id, "closed": stamp})
         f.state, f.closed, f.active_key = "expected", stamp, None
-    audit(db, actor, "binary.approved", key, f"{len(rows)} reviewed, {days} days. {reason}")
+    # One immutable receipt, independent of whether a timed rule exists or survives.
+    detail = dict(scope=scope, count=len(rows), days=days, reason=reason)
+    db.add(Audit(id=decision_id, created=stamp, actor=actor, action="binary.approved",
+                 target=key, detail=RECEIPT_PREFIX + json.dumps(detail, ensure_ascii=False)))
     set_state(db, "finding_quality_snapshot", None)
     return len(rows)
 
 
-def revoke(db, key, actor):
+def revoke(db, key, actor, *, expected_created=None):
+    lock_context(db, key)
     policy = db.get(BinaryApproval, key, with_for_update=True)
     if policy:
+        if expected_created is not None and str(policy.created) != expected_created:
+            raise ValueError("This approval changed. Reload the approvals page.")
         db.delete(policy)
         audit(db, actor, "binary.revoked", key)
 
@@ -146,3 +181,60 @@ def active_approval(db, key, stamp):
     blocked = db.scalar(select(Finding.id).where(Finding.binary_key == key,
         Finding.state.in_(("investigating", "malicious"))).limit(1))
     return None if blocked else policy
+
+
+def _receipts():
+    # Older free-text audit entries lack reliable membership and cannot be undone.
+    return select(Audit).where(Audit.action == "binary.approved",
+                               Audit.detail.startswith(RECEIPT_PREFIX))
+
+
+def history(db, page=1, *, decision_id=None):
+    query = _receipts().order_by(Audit.created.desc(), Audit.id)
+    if decision_id:
+        query = query.where(Audit.id == decision_id)
+    entries = db.scalars(query.offset((page-1)*25).limit(26)).all()
+    undone = {a.target: a for a in db.scalars(select(Audit).where(
+        Audit.action == "binary.undone", Audit.target.in_([a.id for a in entries])))}
+    return [dict(id=a.id, actor=a.actor, created=a.created, undone=undone.get(a.id),
+                 **json.loads(a.detail.removeprefix(RECEIPT_PREFIX))) for a in entries[:25]], len(entries) > 25
+
+
+def detach(f):
+    """Later analyst dispositions supersede the link to a reversible decision."""
+    if "binary_decision" in f.evidence:
+        f.evidence = {k: v for k, v in f.evidence.items() if k != "binary_decision"}
+
+
+def undo(db, decision_id, actor):
+    """Reverse only this decision, including untouched automatic matches."""
+    entry = db.scalar(_receipts().where(Audit.id == decision_id).with_for_update())
+    if not entry or db.scalar(select(Audit.id).where(
+            Audit.action == "binary.undone", Audit.target == decision_id)):
+        raise ValueError("This approval is unavailable or has already been undone.")
+    key = entry.target
+    lock_context(db, key)
+    policy = db.get(BinaryApproval, key, with_for_update=True)
+    if policy and policy.scope.get("decision_id") == decision_id:
+        revoke(db, key, actor)
+    rows = db.scalars(select(Finding).where(Finding.binary_key == key,
+        Finding.state == "expected").order_by(Finding.id).with_for_update()).all()
+    members = [f for f in rows if f.closed is not None and
+               f.evidence.get("binary_decision") == {"id": decision_id, "closed": f.closed}]
+    # A later arrival can have the very same active identity. Keep each row
+    # independently reviewable, with only one receiving future occurrences.
+    keys = {f.id: digest(f.host_id, f.detector, f.context) for f in members}
+    active = set()
+    values = list(set(keys.values()))
+    for start in range(0, len(values), 500):
+        active.update(db.scalars(select(Finding.active_key).where(
+            Finding.active_key.in_(values[start:start+500]))))
+    for f in sorted(members, key=lambda f: (f.created, f.id)):
+        identity = keys[f.id]
+        f.active_key = digest("reopened", f.id) if identity in active else identity
+        active.add(identity)
+        f.state, f.closed = "new", None
+        detach(f)
+    audit(db, actor, "binary.undone", decision_id, f"Reopened {len(members)} finding{'' if len(members) == 1 else 's'}")
+    set_state(db, "finding_quality_snapshot", None)
+    return len(members)

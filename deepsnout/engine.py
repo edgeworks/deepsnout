@@ -17,7 +17,7 @@ from .features import Diversity, service_group
 from .peer_groups import peer_group_suppression_allowed
 from .environment_novelty import environment_novelty, prime_fleet_counts
 from .finding_quality import matching_family_expectation
-from .binary_review import binary_key, active_approval
+from .binary_review import binary_key, active_approval, lock_context
 from .db import BinaryApproval
 
 DAY = 86400
@@ -111,6 +111,7 @@ def make_finding(db, host, detector, context, ts, title, summary, evidence, prio
         context = _behavior_identity(original, evidence, priority)
         if priority == "review":
             key = binary_key(host.namespace, evidence)
+            lock_context(db, key, shared=True)
     active_key = digest(host.id, detector, context)
     legacy = digest(host.id, detector, original)
     matches = db.scalars(select(Finding).where(Finding.active_key.in_([active_key, legacy]))
@@ -150,11 +151,16 @@ def make_finding(db, host, detector, context, ts, title, summary, evidence, prio
             Finding.host_id == host.id, Finding.context == context, Finding.binary_key == key,
             Finding.state == "expected", Finding.created >= approval.created)
             .order_by(Finding.created.desc()).limit(1).with_for_update())
-        if previous and previous.evidence.get("binary_approval") == approval.created:
+        decision_id = approval.scope.get("decision_id")
+        if (previous and previous.evidence.get("binary_approval") == approval.created
+                and (not decision_id or previous.evidence.get("binary_decision") ==
+                     {"id": decision_id, "closed": previous.closed})):
             previous.occurrences += 1
             previous.last_seen = max(previous.last_seen, ts)
             return previous
         evidence["binary_approval"] = approval.created
+        if decision_id:
+            evidence["binary_decision"] = {"id": decision_id, "closed": stamp}
     if key:
         # Learn from retained, strictly earlier observations, including reviewed findings.
         # This context informs triage only. An observation cannot grant approval.

@@ -14,7 +14,7 @@ from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
 from sqlalchemy import select, func, delete, or_
 from . import __version__, binary_review
-from .db import BinaryApproval
+from .db import BinaryApproval, uid
 from .config import Config, Policy
 from .db import (make_engine, initialize, transaction, User, LoginSession, Source,
                  Job, Host, Coverage, BehaviorDay, Finding, Expectation, Audit,
@@ -219,6 +219,13 @@ def create_app(config=None):
         response.delete_cookie("ds_session")
         return response
 
+    def binary_notice(request, db, user):
+        decision_id = request.query_params.get("decision")
+        if decision_id and re.fullmatch("[0-9a-f]{32}", decision_id):
+            entries, _ = binary_review.history(db, decision_id=decision_id)
+            if entries and (entries[0]["actor"] == user.username or entries[0]["undone"]):
+                return entries[0]
+
     @app.get("/")
     def inbox(request: Request, status: str = "open", q: str = "", page: int = 1):
         with transaction(engine) as db:
@@ -242,7 +249,8 @@ def create_app(config=None):
             counts = {"open": db.scalar(select(func.count()).select_from(Finding).where(Finding.active_key.is_not(None))),
                 "endpoints": db.scalar(select(func.count()).select_from(Host)),
                 "sources": db.scalar(select(func.count()).select_from(Source).where(Source.enabled.is_(True)))}
-            return view(request, "inbox.html", user=user, rows=rows, counts=counts, grouped=grouped, total=total, status=status, q=q, page=max(1,page))
+            return view(request, "inbox.html", decision=binary_notice(request, db, user),
+                        user=user, rows=rows, counts=counts, grouped=grouped, total=total, status=status, q=q, page=max(1,page))
 
     # This read-only view is intentionally before /findings/{finding_id}.
     # Starlette matches routes in definition order; otherwise "table" becomes an ID.
@@ -392,18 +400,22 @@ def create_app(config=None):
             raise ValueError("Select a valid state and add a short investigation note")
         with transaction(engine) as db:
             user = login_user(request, db, {"admin","analyst"})
+            # Lock in the same order as Undo and automatic matches.
+            if state in ("investigating", "malicious"):
+                binary = db.scalar(select(Finding.binary_key).where(Finding.id == finding_id))
+                if binary:
+                    binary_review.revoke(db, binary, user.username)
             f = db.get(Finding, finding_id, with_for_update=True)
             if not f:
                 raise HTTPException(404, "Record not found")
-            if f.binary_key and state in ("investigating", "malicious"):
-                binary_review.revoke(db, f.binary_key, user.username)
             if state != "resolved":
-                key = digest(f.host_id,f.detector,f.context)
+                key = f.active_key or digest(f.host_id,f.detector,f.context)
                 if db.scalar(select(Finding).where(Finding.active_key==key, Finding.id != f.id)):
                     raise ValueError("A newer finding for this context is already open; update it instead")
                 f.active_key, f.closed = key, None
             else:
                 f.active_key, f.closed = None, now()
+            binary_review.detach(f)
             f.state = state
             if state == "malicious":
                 for w in db.scalars(select(Window).where(Window.host_id==f.host_id,
@@ -430,11 +442,15 @@ def create_app(config=None):
         if not 1<=days<=90 or len(reason)<10:
             raise ValueError("Use 1-90 days and an explanation of at least 10 characters")
         with transaction(engine) as db:
-            user=login_user(request,db,{"admin","analyst"}); f=found(db,Finding,finding_id)
+            user=login_user(request,db,{"admin","analyst"})
+            f = db.get(Finding, finding_id, with_for_update=True)
+            if not f:
+                raise HTTPException(404, "Record not found")
             if f.detector not in EXPECTABLE or f.state=="malicious":
                 raise HTTPException(400,"Expectation not allowed for this finding")
             db.add(Expectation(host_id=f.host_id,detector=f.detector,context=f.context,
                 owner=user.username,reason=reason,expires=now()+days*86400))
+            binary_review.detach(f)
             f.state,f.active_key,f.closed="expected",None,now()
             audit(db,user.username,"finding.expected",f.id,reason)
         return RedirectResponse("/expectations",303)
@@ -500,14 +516,17 @@ def create_app(config=None):
         return RedirectResponse("/endpoints/"+host_id,303)
 
     @app.get("/binary-reviews")
-    def binary_overview(request: Request, page: int = 1):
+    def binary_overview(request: Request, page: int = 1, history_page: int = 1):
         with transaction(engine) as db:
             user = login_user(request, db)
             page = max(1, page)
             rules = db.scalars(select(BinaryApproval).where(BinaryApproval.expires > now())
                 .order_by(BinaryApproval.expires).offset((page-1)*50).limit(51)).all()
             shadow = db.get(State, "promotion_shadow")
+            history_page = max(1, history_page)
+            decisions, older = binary_review.history(db, history_page)
             return view(request, "binary_overview.html", user=user, rules=rules[:50],
+                        decisions=decisions, older=older, history_page=history_page,
                         page=page, more=len(rules)>50, shadow=shadow.value if shadow else None)
 
     @app.get("/binary-reviews/{key}")
@@ -515,27 +534,40 @@ def create_app(config=None):
         with transaction(engine) as db:
             user = login_user(request, db)
             report = binary_review.review_page(db, key, max(1, page))
+            decision = binary_notice(request, db, user)
             if not report:
+                if decision:
+                    return RedirectResponse("/?decision=" + decision["id"], 303)
                 raise HTTPException(404, "No open members on this page")
-            return view(request, "binary_review.html", user=user, **report)
+            return view(request, "binary_review.html", user=user, decision=decision, **report)
 
     @app.post("/binary-reviews/{key}/approve")
     async def binary_approve(request: Request, key: str):
         form = await form_data(request)
         with transaction(engine) as db:
             user = login_user(request, db, {"admin", "analyst"})
-            if form.get("confirm") != "MARK EXPECTED":
-                raise ValueError("Type MARK EXPECTED to confirm.")
+            decision_id = uid()
             binary_review.approve(db, key, str(form.get("token", "")), user.username,
-                                  str(form.get("reason", "")), int(str(form.get("days", "0"))))
-        return RedirectResponse("/", 303)
+                                  str(form.get("reason", "")), int(str(form.get("days", "28"))),
+                                  decision_id=decision_id)
+            next_key = binary_review.next_review(db, key)
+        destination = "/binary-reviews/" + next_key if next_key else "/"
+        return RedirectResponse(destination + "?decision=" + decision_id, 303)
 
-    @app.post("/binary-reviews/{key}/revoke")
-    async def binary_revoke(request: Request, key: str):
+    @app.post("/binary-decisions/{decision_id}/undo")
+    async def binary_undo(request: Request, decision_id: str):
         await form_data(request)
         with transaction(engine) as db:
             user = login_user(request, db, {"admin", "analyst"})
-            binary_review.revoke(db, key, user.username)
+            binary_review.undo(db, decision_id, user.username)
+        return RedirectResponse("/?decision=" + decision_id, 303)
+
+    @app.post("/binary-reviews/{key}/revoke")
+    async def binary_revoke(request: Request, key: str):
+        form = await form_data(request)
+        with transaction(engine) as db:
+            user = login_user(request, db, {"admin", "analyst"})
+            binary_review.revoke(db, key, user.username, expected_created=str(form.get("created", "")))
         return RedirectResponse("/binary-reviews", 303)
 
     @app.get("/finding-quality")

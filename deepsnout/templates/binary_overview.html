@@ -3,8 +3,34 @@
 <a class="back" href="/">&larr; Investigation inbox</a>
 <header class="page-heading"><div><p class="eyebrow">REVIEW POLICY</p>
 <h1>Binary approvals</h1>
-<p>New matching arrivals remain searchable under <a href="/findings/table?status=expected">Expected</a>. Revocation affects future arrivals.</p></div></header>
-<section class="panel">
+<p>New matching arrivals remain searchable under <a href="/findings/table?status=expected">Expected</a>. <a href="#active">Manage active rules</a> to stop future matches only.</p></div></header>
+<section class="panel" id="history">
+<h2>Approval history</h2>
+<p>Undo stops the selected rule and reopens its retained findings, including automatic matches. Later analyst decisions stay in place.</p>
+{% if decisions %}
+<div class="table-wrap"><table><thead><tr><th>When / who</th><th>Binary context</th><th>Reviewed</th><th>Scope</th><th>Decision</th></tr></thead>
+<tbody>
+{% for d in decisions %}
+<tr>
+  <td>{{ d.created|utc }}<br>{{ d.actor }}</td>
+  <td>{{ d.scope.parent }} · {{ d.scope.location }} · {{ d.scope.namespace }}<br>
+    {{ d.scope.category|replace('_',' ') }} · <code title="{{ d.scope.sha256 }}">{{ d.scope.sha256[:16] }}…</code>
+    {% if d.reason %}<br>{{ d.reason }}{% endif %}</td>
+  <td>{{ d.count }}</td><td>{% if d.days %}{{ d.days }} days{% else %}Reviewed only{% endif %}</td>
+  <td>{% if d.undone %}Undone by {{ d.undone.actor }} · {{ d.undone.created|utc }}<br>{{ d.undone.detail }}
+  {% elif user.role in ('admin','analyst') %}
+    <form method="post" action="/binary-decisions/{{ d.id }}/undo">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><button>Undo approval</button>
+    </form>
+  {% else %}Approved{% endif %}</td>
+</tr>
+{% endfor %}
+</tbody></table></div>
+{% else %}<p>No approvals on this page. Undo is available for decisions made from v0.1.0a36 onwards.</p>{% endif %}
+<div class="pagination">{% if history_page>1 %}<a href="?history_page={{ history_page-1 }}#history">&larr; Newer</a>{% endif %}{% if older %}<a href="?history_page={{ history_page+1 }}#history">Older &rarr;</a>{% endif %}</div>
+</section>
+<section class="panel" id="active">
+<h2>Active rules</h2>
 {% for rule in rules %}
 <article class="expectation">
   <h3>{{ rule.scope.parent }} · {{ rule.scope.location }} · {{ rule.scope.namespace }}</h3>
@@ -13,12 +39,12 @@
   <p class="muted">{{ rule.owner }} · expires {{ rule.expires|utc }}</p>
   {% if user.role in ('admin','analyst') %}
   <form method="post" action="/binary-reviews/{{ rule.key }}/revoke">
-    <input type="hidden" name="csrf" value="{{ csrf }}"><button>Revoke approval</button>
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="created" value="{{ rule.created }}"><button>Revoke future matches</button>
   </form>
   {% endif %}
 </article>
 {% else %}<p>No active approvals on this page. Open a binary family in the inbox to review its members.</p>{% endfor %}
-<div class="pagination">{% if page>1 %}<a href="?page={{ page-1 }}">&larr; Previous</a>{% endif %}{% if more %}<a href="?page={{ page+1 }}">Next &rarr;</a>{% endif %}</div>
+<div class="pagination">{% if page>1 %}<a href="?page={{ page-1 }}#active">&larr; Previous</a>{% endif %}{% if more %}<a href="?page={{ page+1 }}#active">Next &rarr;</a>{% endif %}</div>
 </section>
 {% if shadow and shadow.status == 'complete' and shadow.production_reviews %}
 {% set inbox = shadow.production_reviews %}
