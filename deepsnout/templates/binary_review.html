@@ -1,5 +1,6 @@
 {% extends 'base.html' %}{% block title %}Binary review · DeepSnout{% endblock %}
 {% block content %}
+{% include 'binary_notice.html' %}
 <a class="back" href="/">&larr; Investigation inbox</a>
 <header class="page-heading"><div>
   <p class="eyebrow">BINARY REVIEW · DS-BEH-001</p>
@@ -12,6 +13,23 @@
   <div><span>Created in 28 days</span><strong>{{ recent[0] }}</strong><small>Includes retained closed findings</small></div>
   <div><span>Endpoints in 28 days</span><strong>{{ recent[1] }}</strong><small>Earliest event in sample · {{ recent[2]|utc }}</small></div>
 </section>
+{% if blocked %}<p class="notice">This group contains a protected finding. Bulk approval is unavailable.</p>
+{% elif user.role in ('admin','analyst') %}
+<section class="panel">
+  <h2>Review all {{ size }} findings across {{ hosts }} endpoints</h2>
+  <p>Includes every page. Matching arrivals can include new filenames, endpoints and delayed events.
+     They must share the hash, parent name, location class, namespace and trigger above, with no positive command flags.</p>
+  <form class="binary-action" method="post" action="/binary-reviews/{{ key }}/approve">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="token" value="{{ token }}">
+    <label>Scope<select name="days">
+      <option value="0">Reviewed findings only</option>
+      {% for days in [7,14,28] %}<option value="{{ days }}"{% if days == 28 %} selected{% endif %}>Also expect matching arrivals for {{ days }} days</option>{% endfor %}
+    </select></label>
+    <label>Review reason (optional)<input name="reason" maxlength="500"></label>
+    <button class="primary">Mark {{ size }} expected &amp; continue &rarr;</button>
+  </form>
+</section>
+{% endif %}
 <section class="panel">
   <h2>Member evidence</h2>
   <p>These executions share a binary and launch context. Names, paths and hosts may differ. Inspect individual findings before approval.</p>
@@ -22,20 +40,4 @@
   </tbody></table></div>
   <div class="pagination">{% if page>1 %}<a href="?page={{ page-1 }}">&larr; Previous</a>{% endif %}<span>Page {{ page }}</span>{% if page*75<size %}<a href="?page={{ page+1 }}">Next &rarr;</a>{% endif %}</div>
 </section>
-{% if blocked %}<p class="notice">This family contains a protected finding. Bulk approval is unavailable.</p>
-{% elif user.role in ('admin','analyst') %}
-<section class="panel">
-  <h2>Approve all {{ size }} open members across all pages</h2>
-  <p>Future approval also covers new filenames and endpoints within this namespace. Only the exact hash, parent basename, location class and trigger above qualify. Changed command flags are excluded. Future matches remain in Expected.</p>
-  <form method="post" action="/binary-reviews/{{ key }}/approve">
-    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="token" value="{{ token }}">
-    <label>Review reason<input name="reason" required minlength="10" maxlength="500"></label>
-    <label>Scope<select name="days"><option value="0">Reviewed findings only</option>
-      {% for days in [7,14,28] %}<option value="{{ days }}">Also expect matching arrivals for {{ days }} days</option>{% endfor %}
-    </select></label>
-    <label>Type MARK EXPECTED<input name="confirm" autocomplete="off" required></label>
-    <button class="primary">Mark {{ size }} findings expected</button>
-  </form>
-</section>
-{% endif %}
 {% endblock %}

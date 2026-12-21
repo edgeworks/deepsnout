@@ -1,0 +1,18 @@
+{% if decision %}
+<div class="notice decision-notice" role="status">
+  {% if decision.undone %}
+    <span>Approval undone · {{ decision.undone.detail }}. Later decisions were preserved.</span>
+  {% else %}
+    <span>Marked {{ decision.count }} findings expected · {{ decision.scope.parent }} ·
+      {% if decision.days %}{{ decision.days }} days of matching arrivals{% else %}reviewed findings only{% endif %}
+    </span>
+    {% if user.role in ('admin','analyst') %}
+    <form method="post" action="/binary-decisions/{{ decision.id }}/undo">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button>Undo approval</button>
+    </form>
+    {% endif %}
+  {% endif %}
+  <a href="/binary-reviews#history">Approval history</a>
+</div>
+{% endif %}
