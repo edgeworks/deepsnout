@@ -16,6 +16,7 @@ from sqlalchemy.orm import defer
 from .db import StagedBatch, State, now, transaction, set_state
 from .normalize import Event, digest
 from .engine import evaluate_windows
+from .analysis_progress import record_chunk
 
 LOG = logging.getLogger("deepsnout.pipeline")
 SHARD_COUNT = 4  # Changing this needs an explicit resharding migration.
@@ -25,6 +26,8 @@ MAX_BATCH_EVENTS = 100_000
 MAX_COMPRESSED_BYTES = 64 * 1024**2
 MAX_DECOMPRESSED_BYTES = MAX_COMPRESSED_BYTES * 8
 ANALYSIS_CHUNK_EVENTS = 400
+TRANSIENT_STATES = {"40001", "40P01", "55P03"}
+RETRY_DELAYS = (5, 15, 45)
 STORE_RETAIN_DAYS = max(1, min(7, int(os.getenv("DEEPSNOUT_STORE_RETENTION_DAYS", "2"))))
 ANALYSIS_STATES = ("pending", "failed")
 LANES = ("live", "backfill")
@@ -165,20 +168,24 @@ def next_pending_batch(db, shards=None):
         if not 0 <= shard < SHARD_COUNT:
             raise ValueError("Invalid analysis shard")
         for lane in LANES:
-            row = db.execute(
-                select(StagedBatch.id, StagedBatch.status,
-                       StagedBatch.collected_at)
-                .where(StagedBatch.shard == shard, StagedBatch.lane == lane,
-                       StagedBatch.status.in_(ANALYSIS_STATES))
-                .order_by(StagedBatch.collected_at, StagedBatch.id).limit(1)
-            ).first()
-            if row:
-                if row.status == "failed" and lane == "live":
-                    break
-                if row.status == "pending":
-                    choices.append((0 if lane == "live" else 1,
-                                    row.collected_at, row.id))
-                    break
+            # Probe each status separately so the composite index supplies
+            # chronological order even when one shard has 35,000 pending rows.
+            heads = []
+            for status in ANALYSIS_STATES:
+                row = db.execute(
+                    select(StagedBatch.id, StagedBatch.status,
+                           StagedBatch.collected_at, StagedBatch.stats)
+                    .where(StagedBatch.shard == shard, StagedBatch.lane == lane,
+                           StagedBatch.status == status)
+                    .order_by(StagedBatch.collected_at, StagedBatch.id).limit(1)
+                ).first()
+                if row:
+                    heads.append(row)
+            if heads:
+                head = min(heads, key=lambda r: (r.collected_at, r.id))
+                if head.status == "pending" and (head.stats or {}).get("retry_after", 0) <= now():
+                    choices.append((0 if lane == "live" else 1, head.collected_at, head.id))
+                break
     if not choices:
         return None
     return db.get(
@@ -197,7 +204,7 @@ def _safe_failure(exc, stage, batch, position):
             state.isascii() and state.isalnum()):
         state = None
     cls = type(exc).__name__
-    if state in ("40001", "40P01", "55P03"):
+    if state in TRANSIENT_STATES:
         hint = "Database transaction contention. Review local worker and database logs before retry."
     elif state in ("53100", "53200", "53400"):
         hint = "Database resource limit reported. Verify free disk space and PostgreSQL capacity before retry."
@@ -240,10 +247,10 @@ def process_next_batch(engine, *, progress=None, chunk_limit=ANALYSIS_CHUNK_EVEN
         }
         if batch.lane == "live":
             tail = db.get(State, "splunk_tail:" + batch.source_id) if batch.source_id else None
-            backfill_pending = db.scalar(select(func.count()).select_from(StagedBatch).where(
+            backfill_pending = db.scalar(select(StagedBatch.id).where(
                 StagedBatch.source_id == batch.source_id,
                 StagedBatch.lane == "backfill",
-                StagedBatch.status.in_(ANALYSIS_STATES))) or 0
+                StagedBatch.status.in_(ANALYSIS_STATES)).limit(1))
             snapshot["baseline_incomplete"] = bool(
                 (tail and tail.value.get("active")) or backfill_pending)
         else:
@@ -291,6 +298,11 @@ def process_next_batch(engine, *, progress=None, chunk_limit=ANALYSIS_CHUNK_EVEN
                     last_ingest_state_key="last_ingest:" + str(batch.shard),
                     baseline_incomplete=snapshot["baseline_incomplete"])
                 stats = dict(batch.stats or {})
+                if stats.pop("retry_after", None) is not None:
+                    stats.pop("retry_count", None)
+                    stats["last_retry_at"] = now()
+                    batch.last_error = ""
+                record_chunk(db, batch.shard, end - start)
                 for field in ("accepted", "duplicates", "historical_input_events",
                               "live_input_events", "historical_ingest_seconds",
                               "live_ingest_seconds"):
@@ -327,12 +339,21 @@ def process_next_batch(engine, *, progress=None, chunk_limit=ANALYSIS_CHUNK_EVEN
             batch_id, snapshot["lane"], snapshot["shard"], stage, chunk_start)
         with transaction(engine) as db:
             batch = db.get(StagedBatch, batch_id)
-            if batch and batch.status == "pending":
+            if batch and batch.status == "pending" and batch.processed == chunk_start:
                 failure = _safe_failure(exc, stage, batch, chunk_start)
                 stats = dict(batch.stats or {})
                 stats["last_failure"] = failure
-                batch.stats = stats
+                attempts = stats.get("retry_count", 0)
+                stats.pop("retry_after", None)
                 batch.status = "failed"
+                if (stage in ("ingest-chunk", "evaluate-network")
+                        and failure["database_sqlstate"] in TRANSIENT_STATES
+                        and attempts < len(RETRY_DELAYS)):
+                    # No in-process sleep. A live batch still preempts delayed backfill.
+                    stats["retry_after"] = now() + RETRY_DELAYS[attempts]
+                    stats["retry_count"] = attempts + 1
+                    batch.status = "pending"
+                batch.stats = stats
                 batch.attempts += 1
                 batch.last_error = (
                     failure["exception_type"] +
@@ -341,7 +362,8 @@ def process_next_batch(engine, *, progress=None, chunk_limit=ANALYSIS_CHUNK_EVEN
                     " at " + failure["stage"])
                 set_state(db, "analysis_cursor:" + str(batch.shard), {
                     "batch_id": batch_id, "processed": batch.processed,
-                    "total": batch.event_count, "at": now(), "status": "failed",
+                    "total": batch.event_count, "at": now(), "status": batch.status,
+                    "retry_after": stats.get("retry_after"),
                     "lane": batch.lane,
                 })
         return False
@@ -355,6 +377,8 @@ def retry_failed_batch(db, batch_id):
         raise ValueError("Missing retained payload; cannot retry")
     batch.status, batch.last_error = "pending", ""
     stats = dict(batch.stats or {})
+    stats.pop("retry_count", None)
+    stats.pop("retry_after", None)
     stats["last_retry_at"] = now()
     batch.stats = stats
 

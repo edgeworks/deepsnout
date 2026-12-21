@@ -69,7 +69,7 @@ and the original event timestamps control detector eligibility.
 
 Staged observations are host-sharded across four stable partitions,
 each shard written atomically with its parent source checkpoint.
-Two separate detector processes own disjoint subsets. Their
+As of a35 each of the four stable shards has a dedicated detector process. Their
 per-shard analysis cursors commit in the same transaction as their
 observations, references and findings. A live observation preempts
 background analysis at bounded chunk boundaries. No shard may be
@@ -91,6 +91,23 @@ recent evidence therefore identifies this limitation. Automatic
 reinterpretation of earlier findings after old data arrives is
 not yet provided. Detection must not claim an incomplete baseline
 is complete.
+
+## Parallel analysis (v0.1.0a35)
+
+The scheduler never splits one shard between writers. More parallelism changes
+when another shard's prior-day history becomes visible. Detector rules and
+cutoffs stay fixed, but an incomplete fleet baseline can still yield different
+evidence as backfill arrives. Each chunk retains its collection clock and
+processing order. Prefetch groups local and fleet reference counts by UTC day
+and only runs after earlier event days in the chunk have been processed.
+
+PostgreSQL uses a transactionally maintained receipt count in application
+state. Startup, retention and demo deletion invalidate it under the same
+advisory transaction lock used for the final capacity check. A cache miss
+recounts the ledger. Writers can do event processing concurrently, then
+validate capacity under the lock before commit. An overrun aborts the whole
+transaction. Use the normal READ COMMITTED isolation and application writes
+for receipt maintenance. SQLite uses the original exact count.
 
 ## Decoupled worker architecture (v0.1.0a26)
 

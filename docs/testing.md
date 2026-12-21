@@ -1,4 +1,14 @@
-# Verification report - 0.1.0a34
+# Verification report - 0.1.0a35
+
+## Parallel analysis and backlog recovery
+
+Synthetic tests compare bulk and scalar findings including evidence, duplicates,
+cross-midnight history and partial references. The PostgreSQL suite exercises
+four independent shard writers and two transactions racing for the last receipt
+slot. Retry tests cover rollback, live priority, finite attempts and fatal
+errors. Throughput tests cover incomplete minutes, arrivals and stalled shards.
+Neither a synthetic replay nor a passing regression suite proves production
+recall or forecasts clearance time for a particular deployment.
 
 ## Coverage and review traffic
 
