@@ -1,0 +1,56 @@
+{% set w = shadow.workload %}
+{% set streams = [('normal','Routine poll'),('tail','Live tail during recovery'),('catchup','Historical catch-up'),('late','Other delay over 24 h'),('partial','Other partial baseline'),('unknown','Origin unknown')] %}
+{% set signals = [('new_binary','New binary'),('new_parent','New parent'),('new_location','New location'),('command_flags','Command flags'),('different_sibling_set','Changed siblings')] %}
+<section class="panel">
+  <h2>Estimated review cards · 30 complete UTC days</h2>
+  <p><strong>{{ w.total.cards }} new cards</strong> from {{ c.reviews_including_held }} promoted or held findings.
+    {{ w.total.joined }} joined an open card and {{ w.total.auto_expected }} were automatically expected.
+    <a href="#discovery">Inspect Discovery samples &rarr;</a></p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Collection</th><th>Arrivals</th><th>Days with arrivals</th><th>Promoted</th><th>Held</th><th>New cards</th><th>Peak cards/day</th><th>Days with 12+</th></tr></thead>
+    <tbody>
+    {% for key, label in [('total','All arrivals')] + streams %}
+      {% set row = w.total if key == 'total' else w.by_stream[key] %}
+      <tr><td>{{ label }}</td><td>{{ row.arrivals }}</td><td>{{ row.days_with_arrivals }}</td><td>{{ row.promoted }}</td><td>{{ row.held }}</td>
+        <td><strong>{{ row.cards }}</strong></td><td>{{ row.peak_cards if row.arrivals else '—' }}</td><td>{{ row.days_at_or_above_12 if row.arrivals else '—' }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  <p class="muted">The replay starts empty and groups matching arrivals until the last member closes. Each card counts once under its first arrival.
+    Older findings and imports may lack poll information. A delay alone cannot establish historical catch-up. Days without arrivals do not demonstrate coverage.</p>
+  <details><summary>Daily promotions and contributing signals</summary>
+    <p>Signal columns count individual promoted findings only. Each promotion contributes to at least two columns. Cards also include holds.</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>UTC days ago</th><th>Promoted</th><th>Held</th><th>Cards</th>{% for key,label in signals %}<th>{{ label }}</th>{% endfor %}</tr></thead>
+      <tbody>{% for offset in range(1,31) %}
+        {% set day = w.daily['days_ago_%02d'|format(offset)] %}
+        <tr><td>{{ offset }}</td><td>{{ day.promoted }}</td><td>{{ day.held }}</td><td><strong>{{ day.cards }}</strong></td>
+          {% for key,label in signals %}<td>{{ day.promotion_signals[key] }}</td>{% endfor %}</tr>
+      {% endfor %}</tbody>
+    </table></div>
+  </details>
+  <details><summary>Daily review cards by collection type</summary>
+    <div class="table-wrap"><table>
+      <thead><tr><th>UTC days ago</th><th>New cards</th>{% for key,label in streams %}<th>{{ label }}</th>{% endfor %}</tr></thead>
+      <tbody>{% for offset in range(1,31) %}
+        {% set day = w.daily['days_ago_%02d'|format(offset)] %}
+        <tr><td>{{ offset }}</td><td>{{ day.cards }}</td>{% for key,label in streams %}<td>{{ day.cards_by_stream[key] }}</td>{% endfor %}</tr>
+      {% endfor %}</tbody>
+    </table></div>
+  </details>
+</section>
+<section class="panel" id="discovery">
+  <h2>Discovery samples</h2>
+  <p>These findings would stay outside the proposed review queue. Check the evidence for missed suspicious activity.
+    The sample mixes signal types and includes flagged examples when available. It cannot establish a miss rate.</p>
+  <dl>{% for key,label in signals + [('no_signal','No signal')] %}<dt>{{ label }}</dt><dd>{{ w.discovery_signals[key] }}</dd>{% endfor %}</dl>
+  <details><summary>Inspect {{ shadow.discovery_samples|length }} local examples</summary>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Finding</th><th>UTC days ago</th><th>Collection</th><th>Signal</th><th>State at snapshot</th></tr></thead>
+      <tbody>{% for item in shadow.discovery_samples %}
+        <tr><td><a href="/findings/{{ item.id }}">Finding {{ item.id[:8] }} &rarr;</a></td><td>{{ item.days_ago }}</td>
+          <td>{{ dict(streams)[item.stream] }}</td><td>{{ item.signals|join(' · ')|replace('_',' ') or 'No signal' }}</td><td>{{ item.state }}</td></tr>
+      {% endfor %}</tbody>
+    </table></div>
+  </details>
+</section>

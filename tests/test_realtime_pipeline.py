@@ -195,6 +195,8 @@ def test_independent_tail_cursor_and_gap_free_catchup_merge(engine, config):
         rows = list(db.scalars(select(StagedBatch)))
         assert len(rows) == 2
         assert {r.lane for r in rows} == {"live", "backfill"}
+        assert {r.lane: r.stats["collection_mode"] for r in rows} == {
+            "live": "tail", "backfill": "catchup"}
         assert db.get(Job, backfill_job).report["live_tail_merged"] is True
 
 

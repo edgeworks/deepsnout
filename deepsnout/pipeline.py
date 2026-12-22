@@ -85,7 +85,7 @@ def queue_has_room(db):
 
 
 def stage_observations(db, records, *, batch_id, source_id, namespace, cohort,
-                       collected_clock, lane="backfill"):
+                       collected_clock, lane="backfill", collection_mode=None):
     """One atomic staging transaction for all host partitions and checkpoint."""
     if lane not in LANES:
         raise ValueError("Unknown observation lane")
@@ -132,7 +132,7 @@ def stage_observations(db, records, *, batch_id, source_id, namespace, cohort,
             processed=0, compressed_events=compressed,
             store_bytes=len(compressed),
             content_sha256=hashlib.sha256(compressed).hexdigest(),
-            status="pending", stats={},
+            status="pending", stats={"collection_mode": collection_mode} if collection_mode else {},
         ))
     return {
         "staged_events": len(records), "staged_shards": len(payloads),
@@ -296,7 +296,8 @@ def process_next_batch(engine, *, progress=None, chunk_limit=ANALYSIS_CHUNK_EVEN
                     batch_id=digest("analyzed-chunk", batch_id, start, end),
                     counter_state_key="behavioral_discovery_pipeline:" + str(batch.shard),
                     last_ingest_state_key="last_ingest:" + str(batch.shard),
-                    baseline_incomplete=snapshot["baseline_incomplete"])
+                    baseline_incomplete=snapshot["baseline_incomplete"],
+                    collection_mode=(batch.stats or {}).get("collection_mode"))
                 stats = dict(batch.stats or {})
                 if stats.pop("retry_after", None) is not None:
                     stats.pop("retry_count", None)

@@ -171,7 +171,7 @@ def ingest_age_partitioned(db, events, *, namespace, batch_id=None, clock=None,
                            cohort="unassigned", progress=None,
                            counter_state_key="behavioral_discovery_pipeline",
                            last_ingest_state_key="last_ingest",
-                           baseline_incomplete=False):
+                           baseline_incomplete=False, collection_mode=None):
     """Ingest old events via the fast path, then live events, in one transaction.
 
     The caller owns the session and source checkpoint. Old entries precede
@@ -197,7 +197,7 @@ def ingest_age_partitioned(db, events, *, namespace, batch_id=None, clock=None,
             on_progress=report if progress is not None else None,
             counter_state_key=counter_state_key,
             last_ingest_state_key=last_ingest_state_key,
-            baseline_incomplete=baseline_incomplete)
+            baseline_incomplete=baseline_incomplete, collection_mode=collection_mode)
         return result, round(time.monotonic() - start, 3)
 
     if not old or not live:
@@ -264,6 +264,7 @@ def run_job(engine, config, job_id, client_factory=SplunkClient, guard=lambda: N
             raise ValueError("Job is not queued")
         job.status, job.started, job.error = "running", now(), ""
         kind, payload = job.kind, dict(job.payload)
+        collection_mode = None
         source = db.get(Source, job.source_id) if job.source_id else None
         tuning_state = db.get(State, _tuning_key(source.id)) if source else None
         tail_state = db.get(State, _tail_key(source.id)) if source else None
@@ -335,6 +336,14 @@ def run_job(engine, config, job_id, client_factory=SplunkClient, guard=lambda: N
                         lane_end = min(latest, int(tail["start"])) if tail.get("active") else latest
                     backlog = max(0, latest - start)
                     catching_up = lane_end - start > settings.window * 2
+                    # Routine polls also use the backfill queue. Record the actual
+                    # poll context before the checkpoint or live-tail state changes.
+                    if is_tail:
+                        collection_mode = "tail"
+                    elif tail.get("active") or backlog > 2 * max(settings.window, settings.interval):
+                        collection_mode = "catchup"
+                    else:
+                        collection_mode = "normal"
                     ceiling = max(settings.window, settings.catchup_window) if catching_up else settings.window
                     spans = dict(tuning.get("spans") or {})
                     preferred_span = int(spans.get(settings.search_profile, settings.window) or settings.window)
@@ -432,7 +441,7 @@ def run_job(engine, config, job_id, client_factory=SplunkClient, guard=lambda: N
                         db, records, batch_id=payload["batch_id"],
                         source_id=snapshot["id"], namespace=snapshot["namespace"],
                         cohort=snapshot["config"].get("default_cohort", "unassigned"),
-                        collected_clock=ingest_clock,
+                        collected_clock=ingest_clock, collection_mode=collection_mode,
                         lane="live" if kind == "tail_poll" else "backfill")
                     result.update(handoff)
                     result["stage_seconds"] = round(time.monotonic() - ingest_started, 3)
@@ -443,7 +452,7 @@ def run_job(engine, config, job_id, client_factory=SplunkClient, guard=lambda: N
                         namespace=snapshot["namespace"] if snapshot else payload.get("namespace", "default"),
                         batch_id=payload.get("batch_id"), clock=ingest_clock,
                         cohort=snapshot["config"].get("default_cohort", "unassigned") if snapshot else "unassigned",
-                        progress=progress)
+                        progress=progress, collection_mode=collection_mode)
                     result = {**result, **ingest_report}
                     result["ingest_seconds"] = round(time.monotonic() - ingest_started, 3)
                     if not ingest_report["live_input_events"]:

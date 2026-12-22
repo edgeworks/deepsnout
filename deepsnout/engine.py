@@ -181,7 +181,7 @@ def make_finding(db, host, detector, context, ts, title, summary, evidence, prio
     return finding
 
 
-def execution_findings(db, host, process, cfg, clock, *, environment_cache=None):
+def execution_findings(db, host, process, cfg, clock, *, environment_cache=None, collection_mode=None):
     if process.created is None or process.created < clock - DAY:
         return
     meta = process.metadata_json
@@ -208,6 +208,8 @@ def execution_findings(db, host, process, cfg, clock, *, environment_cache=None)
             process.location, ref, process.created, cfg, environment_cache)
         if novelty:
             evidence = {**sample, "environment": novelty}
+            if collection_mode in ("normal", "catchup", "tail"):
+                evidence["collection_mode"] = collection_mode
             title = (
                 "Uncommon application for this environment"
                 if novelty["category"] == "rare_application"
@@ -254,7 +256,7 @@ def _preload_by_id(db, model, ids, chunk=500):
 def ingest(db, events, namespace="default", batch_id=None, clock=None, cohort="unassigned",
            historical=False, on_progress=None,
            counter_state_key="behavioral_discovery_pipeline",
-           last_ingest_state_key="last_ingest", baseline_incomplete=False):
+           last_ingest_state_key="last_ingest", baseline_incomplete=False, collection_mode=None):
     clock = now() if clock is None else clock
     cfg = policy(db)
     report = {"accepted": 0, "duplicates": 0, "outside_retention": 0,
@@ -457,12 +459,12 @@ def ingest(db, events, namespace="default", batch_id=None, clock=None, cohort="u
                     proc.created, proc.app, proc.location, proc.context = e.ts, e.app, e.location, ctx
                     proc.metadata_json = sample
                     execution_findings(db, host, proc, cfg, clock,
-                                       environment_cache=environment_cache)
+                                       environment_cache=environment_cache, collection_mode=collection_mode)
                 else:
                     proxy = Process(guid="", created=e.ts, app=e.app, location=e.location,
                                     context=ctx, metadata_json=sample, network={})
                     execution_findings(db, host, proxy, cfg, clock,
-                                       environment_cache=environment_cache)
+                                       environment_cache=environment_cache, collection_mode=collection_mode)
             bkey = digest(hid, day, ctx)
             if bkey not in behaviors:
                 behaviors[bkey] = None if historical else db.get(BehaviorDay, bkey, populate_existing=True)

@@ -56,6 +56,7 @@ class Lead:
     current_card: str | None = None
     arrival_card: str | None = None
     demo: bool = False
+    collection_mode: str | None = None
 
 
 def _mapping(value):
@@ -109,7 +110,8 @@ def _lead(row):
                 peer.get("available") is True and type(support) is int and support > 0,
                 partial, row.detector, "binary_approval" in evidence, arrival_eligible, flags_known,
                 getattr(row, "id", None), getattr(row, "current_card", None),
-                getattr(row, "arrival_card", None), row.namespace == "demo")
+                getattr(row, "arrival_card", None), row.namespace == "demo",
+                evidence.get("collection_mode"))
 
 
 def _partition(rows, key):
@@ -433,7 +435,7 @@ def _report(rows, start_day):
     recent = [r for r in rows if start_day <= r.created // DAY < start_day + DAYS]
     families, tail = _families(backlog)
     return {
-        "report_version": 2,
+        "report_version": 3,
         "open_binary_analysis": _binary_analysis(backlog),
         "open": _profile(backlog),
         "current_families": families,
@@ -544,7 +546,8 @@ def analyze_backlog(config, clock=None):
     rows = [r for r in rows if not r.demo]
     result = _report(rows, start_day)
     result["production_reviews"] = production
-    from .promotion_shadow import evaluate
-    result["promotion_shadow"], _ = evaluate(
-        [r for r in rows if r.detector == "DS-BEH-001"], start_day + DAYS)
+    from .promotion_shadow import report
+    shadow = report(rows, start_day + DAYS)
+    result["promotion_shadow"] = shadow["counts"]
+    result["shadow_workload"] = shadow["workload"]
     return result

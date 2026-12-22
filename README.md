@@ -6,9 +6,18 @@ DeepSnout turns existing endpoint telemetry into explainable investigation
 findings. It compares recent behavior with local history and suitable application
 peers rather than ranking computers by lifetime counts of rare hashes or IPs.
 
-**Status: 0.1.0a36, experimental local-first pilot.** Not a validated EDR, a SIEM, a
+**Status: 0.1.0a37, experimental local-first pilot.** Not a validated EDR, a SIEM, a
 production-capacity promise, or a probability-of-compromise model. Start with a
 limited source and known examples. See [the exact verification boundary](docs/testing.md).
+
+## Upgrade to v0.1.0a37
+
+From a36, follow the [proxy-aware update](docs/binary-review.md). Recreate the
+web, ingest, insight and four analysis services. No schema change is required.
+Binary approvals & shadow now shows grouped review estimates, routine and
+catch-up traffic, daily promotion signals and local Discovery examples.
+The production inbox, approval rules and two-signal threshold are unchanged.
+The [version 3 export](docs/backlog-analysis.md) includes only aggregate counts.
 
 ## Upgrade to v0.1.0a36
 
