@@ -31,6 +31,47 @@ As of v0.1.0a33 the additional `promotion_shadow` section includes only
 [shadow evaluation counts](binary-review.md#shadow-only). Automatic matches do
 not count as analyst decisions in the historical replay.
 
+## Shadow workload in report version 3
+
+The original `promotion_shadow` section still counts individual findings.
+The additional `shadow_workload` estimates review cards over the same 30
+complete UTC arrival days. It shares the hourly snapshot's scoring pass.
+Discovery examples and promotion links stay in the authenticated UI.
+
+- `total.cards` counts new reviews. The replay starts empty on day one.
+  Only promoted and held rows can open cards. Automatic matches are counted
+  under `auto_expected` and never open or extend a card. Discovery remains
+  searchable in production and contributes no simulated cards.
+- The same binary identity used at inbox arrival groups qualifying findings
+  until the last member closes. Other findings keep individual identities.
+  A later arrival can start another card. The first member determines the
+  stream and outcome of a card, even if a later promotion joins a hold.
+  Simultaneous arrivals use finding ID order. Missing closures, reopenings
+  and different future analyst decisions can change actual review counts.
+- Check `promoted + held = cards + joined + auto_expected` and
+  `cards = promoted_cards + held_cards`. Peak and days at or above 12 refer
+  to new cards. Use `days_with_arrivals` to spot short observation windows.
+  Zero arrivals alone cannot distinguish a quiet day from a collection gap.
+- `daily.days_ago_01` is yesterday in UTC. Its `promotion_signals` counts
+  each contributing signal on promoted findings before grouping. They overlap.
+  `cards_by_stream` counts openings. `discovery_signals` splits Discovery by
+  its single signal or no signal.
+
+The mutually exclusive `by_stream` groups are assigned in this order.
+
+1. `tail` records temporary live-tail polls alongside recovery. `catchup`
+   records the historical side of that split or ordinary polls starting over
+   twice the larger of the configured window and interval behind the index head.
+2. Other arrivals over 24 hours after the event go to `late`, then those with
+   incomplete baselines go to `partial`. Delay alone cannot prove catch-up.
+3. `normal` requires a recorded routine poll. `unknown` covers remaining
+   untagged findings, including older records, imports and pre-upgrade batches.
+   Routine polls use the backfill queue too. Queue lane alone is insufficient.
+
+Collection mode describes the first finding creation. It does not affect
+scoring, prior-day cutoffs, grouping keys, approvals or production routing.
+The buckets partition a single replay, not independent simulations.
+
 ## Coverage and inbox metrics added in v0.1.0a34
 
 `production_reviews.inbox_open_reviews` uses the exact default open inbox

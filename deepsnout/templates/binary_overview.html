@@ -3,7 +3,7 @@
 <a class="back" href="/">&larr; Investigation inbox</a>
 <header class="page-heading"><div><p class="eyebrow">REVIEW POLICY</p>
 <h1>Binary approvals</h1>
-<p>New matching arrivals remain searchable under <a href="/findings/table?status=expected">Expected</a>. <a href="#active">Manage active rules</a> to stop future matches only.</p></div></header>
+<p>New matching arrivals remain searchable under <a href="/findings/table?status=expected">Expected</a>. <a href="#active">Manage active rules</a> to stop future matches only. <a href="#shadow">Jump to shadow evaluation &darr;</a></p></div></header>
 <section class="panel" id="history">
 <h2>Approval history</h2>
 <p>Undo stops the selected rule and reopens its retained findings, including automatic matches. Later analyst decisions stay in place.</p>
@@ -73,7 +73,7 @@
   </details>
 </section>
 {% endif %}
-<header class="page-heading"><div><p class="eyebrow">SHADOW ONLY · NO INBOX CHANGES</p>
+<header class="page-heading" id="shadow"><div><p class="eyebrow">SHADOW ONLY · NO INBOX CHANGES</p>
 <h2>Which findings would warrant investigation?</h2>
 <p>30 complete UTC arrival days of DS-BEH-001. Each event uses the preceding 28 days of available evidence. Two or more signals would promote a finding.</p></div></header>
 {% if shadow and shadow.status=='complete' and shadow.production_reviews %}
@@ -83,6 +83,11 @@
   <div><span>Discovery only</span><strong>{{ c.discovery }}</strong><small>{{ c.discovery_now_flagged }} now investigating or malicious</small></div>
   <div><span>Held for review</span><strong>{{ c.held_for_review }}</strong><small>{{ c.held_now_flagged }} now investigating or malicious</small></div>
 </section>
+{% if shadow.workload %}
+  {% include 'shadow_workload.html' %}
+{% else %}
+  <p class="notice">Waiting for the first a37 snapshot with grouped reviews and Discovery samples.</p>
+{% endif %}
 <section class="panel">
   <h2>Coverage and exclusions</h2>
   <p>{{ c.scored }} of {{ c.arrivals }} findings scored, including {{ c.delayed_scored }} delayed arrivals. Promotions plus holds total {{ c.reviews_including_held }} individual findings, with {{ c.days_at_or_above_12_including_held }} days at or above 12.</p>

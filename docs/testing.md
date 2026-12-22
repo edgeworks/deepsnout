@@ -1,4 +1,13 @@
-# Verification report - 0.1.0a36
+# Verification report - 0.1.0a37
+
+## Shadow workload and Discovery sampling
+
+Synthetic tests exercise routine polls on the backfill queue, independent live
+tails, historical collection, missing provenance, delayed arrivals, grouped
+card lifetimes, automatic matches and daily signal attribution. They verify
+stable bounded local samples, old snapshot rendering and export privacy.
+The replay cannot determine past poll types for untagged findings or prove
+that Discovery contains no threats. No production telemetry is used.
 
 ## Binary approval workflow
 

@@ -1,11 +1,12 @@
-# Binary reviews and shadow evaluation · v0.1.0a36
+# Binary reviews and shadow evaluation · v0.1.0a37
 
-## Update from v0.1.0a35 on schema 5
+## Update from a35 or a36 on schema 5
 
 Keep the Compose project, volumes, proxy environment, .env and current storage
-budget. No migration or source checkpoint change is required. Leave collection
-and insight running. Stop web and all four analysis workers together after the
-build so older workers cannot accept matches without the new decision link.
+budget. No migration or source checkpoint change is required. The collector now
+records poll type and the four analysis workers carry it to new findings. Recreate
+all application workers after building. Collection pauses briefly and resumes
+from committed checkpoints. The database and HTTPS edge can stay online.
 
 ```bash
 (
@@ -15,7 +16,7 @@ build so older workers cannot accept matches without the new decision link.
   sudo --preserve-env=HTTP_PROXY,HTTPS_PROXY,NO_PROXY \
     docker compose --progress=plain build \
       --build-arg HTTP_PROXY --build-arg HTTPS_PROXY --build-arg NO_PROXY web
-  services=(web analysis-worker analysis-worker-b analysis-worker-c analysis-worker-d)
+  services=(web ingest-worker analysis-worker analysis-worker-b analysis-worker-c analysis-worker-d insight-worker)
   sudo docker compose stop -t 120 "${services[@]}"
   sudo docker compose up -d --no-deps --no-build --force-recreate "${services[@]}"
   sudo docker compose exec -T web deepsnout version
@@ -23,9 +24,9 @@ build so older workers cannot accept matches without the new decision link.
 )
 ```
 
-Check for 0.1.0a36 and four detection heartbeats in Operations. Reload open
+Check for 0.1.0a37 and four detection heartbeats in Operations. Reload open
 review tabs. On a34 or a33 first follow the [shard cutover](deployment.md#upgrade-from-a34)
-and include insight-worker in the recreation if coming from a33.
+and update the ingest and insight workers as well.
 
 ## Upgrade from schema 4
 
@@ -62,7 +63,7 @@ Do not proceed past a failed migration. Check logs locally and fix the cause
 before retrying. To roll back after migration restore the coordinated pre-upgrade
 backup with the previous code and image. Older versions reject schema 5.
 
-Confirm version 0.1.0a36 and healthy services. Open the inbox and compare the
+Confirm version 0.1.0a37 and healthy services. Open the inbox and compare the
 review count with the underlying Findings table. Inspect individual members
 before applying any decision. After the insight worker runs, open **Binary
 approvals & shadow**. A stale snapshot can indicate worker pressure.
@@ -137,12 +138,25 @@ events, longer delays and incomplete evidence are reported separately.
 Two signals propose investigation. The rest remain discovery candidates.
 Review daily peaks, held findings, proposed examples and flagged cases missed
 by the proposal. This threshold is experimental. It never caps the inbox.
-The authenticated page links up to 25 local examples. For a fresh counts-only
-report including the shadow metrics, use the existing command.
+Select **Jump to shadow evaluation** under **Binary approvals & shadow**.
+Compare the daily count of new cards against the target of fewer than 12.
+Expand a spike to compare the signal counts and collection types. These are
+estimates from recorded lifetimes. See [the replay rules](backlog-analysis.md#shadow-workload-in-report-version-3)
+before comparing against production.
+
+The authenticated page links up to 25 proposed investigations and a separate
+sample of up to 25 Discovery findings. The latter interleaves currently flagged
+cases, one-signal cases by signal type and zero-signal cases, using stable
+finding IDs within each group. Examine the underlying evidence locally.
+This deliberately seeks varied examples and cannot estimate recall. Links and
+states reflect a snapshot and can become stale after review or retention.
+
+The first new snapshot runs on the regular hourly schedule when queue pressure
+permits. For an immediate counts-only report including shadow metrics, run
 
 ```bash
 umask 077
-sudo docker compose exec -T web deepsnout analyze-backlog > deepsnout-backlog-a36.json
+sudo docker compose exec -T web deepsnout analyze-backlog > deepsnout-backlog-a37.json
 ```
 
 The report retains exact aggregate volumes. Check your sharing policy. Do not

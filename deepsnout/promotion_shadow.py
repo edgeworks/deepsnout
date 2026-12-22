@@ -1,5 +1,6 @@
 """Read-only model evaluation over retained findings. Never imported by the live detector."""
 from collections import Counter, defaultdict
+from heapq import nsmallest
 
 from .backlog import DAY, DAYS, LOCATIONS, _siblings
 
@@ -68,7 +69,7 @@ def _workflow_signals(targets, repeated):
     return workflow
 
 
-def evaluate(rows, end_day, identifiers=None):
+def evaluate(rows, end_day, identifiers=None, *, outcomes=None):
     """Score completed arrival days against evidence available before each event day."""
     start = end_day - EVALUATION_DAYS
     scores, held, promoted = Counter(), Counter(), Counter()
@@ -77,7 +78,7 @@ def evaluate(rows, end_day, identifiers=None):
     batches = defaultdict(lambda: defaultdict(list))
     for r in rows:
         day, event_day = int(r.created // DAY), int(r.event // DAY)
-        if r.detector != "DS-BEH-001" or day >= end_day:
+        if r.demo or r.detector != "DS-BEH-001" or day >= end_day:
             continue
         reason = _exclusion(r)
         if not reason:
@@ -98,6 +99,8 @@ def evaluate(rows, end_day, identifiers=None):
             elif day != event_day:
                 scores["last_7d_delayed_scored"] += 1
         if reason:
+            if outcomes is not None:
+                outcomes[r] = ("held", ())
             held[day] += 1
             scores["held_" + reason] += 1
             scores["held_now_flagged"] += int(r.state in ("investigating", "malicious"))
@@ -138,6 +141,8 @@ def evaluate(rows, end_day, identifiers=None):
                 # No negative credit for a familiar workflow. Count independent dimensions.
                 promote = len(signals) >= 2
                 outcome = "promoted" if promote else "discovery"
+                if outcomes is not None:
+                    outcomes[r] = (outcome, tuple(signals))
                 scores[outcome] += 1
                 if r.state in ("malicious", "investigating"):
                     scores[outcome + "_now_flagged"] += 1
@@ -167,13 +172,119 @@ def evaluate(rows, end_day, identifiers=None):
     return counts, samples
 
 
+SIGNALS = ("new_binary", "new_parent", "new_location", "command_flags", "different_sibling_set")
+STREAMS = ("normal", "tail", "catchup", "late", "partial", "unknown")
+METRICS = ("arrivals", "promoted", "held", "discovery", "auto_expected", "joined",
+           "cards", "promoted_cards", "held_cards")
+
+
+def _stream(r):
+    # A temporary live tail can run alongside historical collection. Older
+    # findings have no provenance: a delay alone cannot identify a catch-up poll.
+    if r.collection_mode in ("catchup", "tail"):
+        return r.collection_mode
+    if r.created - r.event > DAY:
+        return "late"
+    if r.partial:
+        return "partial"
+    if r.collection_mode == "normal":
+        return "normal"
+    return "unknown"
+
+
+def _totals(days):
+    totals = {key: sum(day[key] for day in days) for key in METRICS}
+    totals.update(days_with_arrivals=sum(day["arrivals"] > 0 for day in days),
+                  days_at_or_above_12=sum(day["cards"] >= 12 for day in days),
+                  peak_cards=max(day["cards"] for day in days))
+    return totals
+
+
+def workload(outcomes, end_day):
+    """Reconstruct shadow card openings using retained arrival and closure times.
+
+    Start with an empty shadow inbox. Discovery cannot anchor a review. Attribute
+    each opening to its first member so stream and outcome counts add up.
+    """
+    days = [Counter() for _ in range(EVALUATION_DAYS)]
+    streams = {s: [Counter() for _ in days] for s in STREAMS}
+    ended = {}
+    discovery = Counter()
+    for r in sorted(outcomes, key=lambda row: (row.created, row.finding_id or "")):
+        outcome, signals = outcomes[r]
+        index = end_day - int(r.created // DAY) - 1
+        daily = days[index]
+        stream = streams[_stream(r)][index]
+        for bucket in (daily, stream):
+            bucket["arrivals"] += 1
+            bucket[outcome] += 1
+        if outcome == "discovery":
+            discovery.update(signals or ("no_signal",))
+            continue
+        if outcome == "promoted":
+            daily.update(signals)
+        # Use exactly the production identity at arrival. Its fallback is the
+        # individual finding ID (including flagged and partial findings).
+        if r.auto_expected:
+            metric = "auto_expected"
+        else:
+            key = r.arrival_card or r.finding_id or r
+            previous = ended.get(key, float("-inf"))
+            if previous <= r.created:
+                metric = "cards"
+                daily[outcome + "_cards"] += 1
+                stream[outcome + "_cards"] += 1
+            else:
+                metric = "joined"
+            ended[key] = max(previous, r.closed if r.closed is not None else float("inf"))
+        daily[metric] += 1
+        stream[metric] += 1
+
+    timeline = {}
+    for i, day in enumerate(days):
+        timeline[f"days_ago_{i+1:02d}"] = {
+            **{k: day[k] for k in METRICS},
+            "promotion_signals": {s: day[s] for s in SIGNALS},
+            "cards_by_stream": {s: streams[s][i]["cards"] for s in STREAMS},
+        }
+    return dict(total=_totals(days), by_stream={s: _totals(streams[s]) for s in STREAMS},
+                daily=timeline, discovery_signals={s: discovery[s] for s in (*SIGNALS, "no_signal")})
+
+
+def _discovery_samples(outcomes, end_day):
+    """Stable, intentionally stratified local examples, never part of the export."""
+    groups = defaultdict(list)
+    for r, (outcome, signals) in outcomes.items():
+        if outcome == "discovery" and r.finding_id:
+            group = signals[0] if signals else "no_signal"
+            if r.state in ("investigating", "malicious"):
+                group = "flagged"
+            groups[group].append(r)
+    # Finding IDs are random UUIDs. Interleave strata to avoid swamping rare
+    # cases with common signals or selecting only the oldest arrival day.
+    selected = []
+    for group in ("flagged", *SIGNALS, "no_signal"):
+        rows = nsmallest(25, groups[group], key=lambda r: r.finding_id)
+        selected.extend(enumerate(rows))
+    return [dict(id=r.finding_id, signals=list(outcomes[r][1]), stream=_stream(r),
+                 days_ago=end_day - int(r.created // DAY), state=r.state)
+            for _, r in sorted(selected, key=lambda item: item[0])[:25]]
+
+
+def report(rows, end_day, *, local=False):
+    outcomes = {}
+    identifiers = {r: r.finding_id for r in rows} if local else None
+    counts, samples = evaluate(rows, end_day, identifiers, outcomes=outcomes)
+    result = dict(counts=counts, workload=workload(outcomes, end_day))
+    if local:
+        result.update(samples=samples, discovery_samples=_discovery_samples(outcomes, end_day))
+    return result
+
+
 def snapshot(db, clock):
     from .backlog import _read, review_counts
 
     end = int(clock // DAY)
     rows = _read(db, end - DAYS)
-    reviews = review_counts(rows, end)
-    identifiers = {r: r.finding_id for r in rows if not r.demo and r.detector == "DS-BEH-001"}
-    counts, samples = evaluate(identifiers.keys(), end, identifiers)
-    return dict(at=clock, status="complete", counts=counts, samples=samples,
-                production_reviews=reviews)
+    return dict(at=clock, status="complete", production_reviews=review_counts(rows, end),
+                **report(rows, end, local=True))
