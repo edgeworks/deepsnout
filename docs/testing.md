@@ -1,4 +1,14 @@
-# Verification report - 0.1.0a37
+# Verification report - 0.1.0a38
+
+## Shared-memory recovery and queue health
+
+A synthetic PostgreSQL exception exercises the driver diagnostic, chunk
+rollback, retry cursor, transaction-local query setting and subsequent reset.
+Separate cases cover the retry limit, unrelated disk errors, safe diagnostic
+fields, live priority and blocked workers with fresh heartbeats. The Compose
+smoke test checks the effective /dev/shm size inside the database container
+in GitHub Actions. These checks do not exhaust the VM's memory or establish
+an optimal limit for a production workload.
 
 ## Shadow workload and Discovery sampling
 

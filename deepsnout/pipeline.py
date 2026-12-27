@@ -8,10 +8,11 @@ import hashlib
 import json
 import logging
 import os
+import re
 import time
 import zlib
 
-from sqlalchemy import select, func, delete
+from sqlalchemy import select, func, delete, text
 from sqlalchemy.orm import defer
 from .db import StagedBatch, State, now, transaction, set_state
 from .normalize import Event, digest
@@ -28,6 +29,12 @@ MAX_DECOMPRESSED_BYTES = MAX_COMPRESSED_BYTES * 8
 ANALYSIS_CHUNK_EVENTS = 400
 TRANSIENT_STATES = {"40001", "40P01", "55P03"}
 RETRY_DELAYS = (5, 15, 45)
+# SQLSTATE 53100 also covers real disk exhaustion. Match only the server's
+# primary diagnostic for PostgreSQL POSIX dynamic shared memory on Linux.
+SHM_FULL = re.compile(
+    r'could not resize shared memory segment "/PostgreSQL\.[0-9]+" '
+    r'to [0-9]+ bytes: No space left on device'
+)
 STORE_RETAIN_DAYS = max(1, min(7, int(os.getenv("DEEPSNOUT_STORE_RETENTION_DAYS", "2"))))
 ANALYSIS_STATES = ("pending", "failed")
 LANES = ("live", "backfill")
@@ -160,29 +167,48 @@ def _decode(batch):
     return [Event(**row) for row in parsed]
 
 
+def _lane_head(db, shard, lane):
+    # Probe statuses separately so the queue index supplies chronological order.
+    heads = []
+    for status in ANALYSIS_STATES:
+        row = db.execute(
+            select(StagedBatch.id, StagedBatch.status,
+                   StagedBatch.collected_at, StagedBatch.stats)
+            .where(StagedBatch.shard == shard, StagedBatch.lane == lane,
+                   StagedBatch.status == status)
+            .order_by(StagedBatch.collected_at, StagedBatch.id).limit(1)
+        ).first()
+        if row:
+            heads.append(row)
+    return min(heads, key=lambda r: (r.collected_at, r.id), default=None)
+
+
+def queue_alerts(db):
+    """Current queue heads only. Keep IDs and retry times local to Operations."""
+    alerts = {}
+    for shard in range(SHARD_COUNT):
+        for lane in LANES:
+            head = _lane_head(db, shard, lane)
+            if not head:
+                continue
+            retry_at = (head.stats or {}).get("retry_after")
+            if head.status == "failed" or retry_at:
+                alerts.setdefault(shard, []).append(dict(
+                    lane=lane, batch_id=head.id, failed=head.status == "failed",
+                    retry_at=retry_at))
+    return alerts
+
+
 def next_pending_batch(db, shards=None):
-    """Live-first within each host shard; failed work blocks its lane only."""
+    """A blocked live head stops both lanes. Backfill cannot block live."""
     shards = tuple(range(SHARD_COUNT)) if shards is None else tuple(shards)
     choices = []
     for shard in shards:
         if not 0 <= shard < SHARD_COUNT:
             raise ValueError("Invalid analysis shard")
         for lane in LANES:
-            # Probe each status separately so the composite index supplies
-            # chronological order even when one shard has 35,000 pending rows.
-            heads = []
-            for status in ANALYSIS_STATES:
-                row = db.execute(
-                    select(StagedBatch.id, StagedBatch.status,
-                           StagedBatch.collected_at, StagedBatch.stats)
-                    .where(StagedBatch.shard == shard, StagedBatch.lane == lane,
-                           StagedBatch.status == status)
-                    .order_by(StagedBatch.collected_at, StagedBatch.id).limit(1)
-                ).first()
-                if row:
-                    heads.append(row)
-            if heads:
-                head = min(heads, key=lambda r: (r.collected_at, r.id))
+            head = _lane_head(db, shard, lane)
+            if head:
                 if head.status == "pending" and (head.stats or {}).get("retry_after", 0) <= now():
                     choices.append((0 if lane == "live" else 1, head.collected_at, head.id))
                 break
@@ -204,7 +230,13 @@ def _safe_failure(exc, stage, batch, position):
             state.isascii() and state.isalnum()):
         state = None
     cls = type(exc).__name__
-    if state in TRANSIENT_STATES:
+    primary = getattr(getattr(root, "diag", None), "message_primary", None)
+    shm_full = (state == "53100" and isinstance(primary, str)
+                and SHM_FULL.fullmatch(primary) is not None)
+    if shm_full:
+        hint = ("PostgreSQL ran out of shared memory. Check /dev/shm in the db container "
+                "and its DEEPSNOUT_DB_SHM_SIZE limit before a manual retry.")
+    elif state in TRANSIENT_STATES:
         hint = "Database transaction contention. Review local worker and database logs before retry."
     elif state in ("53100", "53200", "53400"):
         hint = "Database resource limit reported. Verify free disk space and PostgreSQL capacity before retry."
@@ -222,6 +254,7 @@ def _safe_failure(exc, stage, batch, position):
         "occurred_at": now(),
         "exception_type": cls,
         "database_sqlstate": state,
+        "shared_memory_full": shm_full,
         "stage": stage,
         "cursor_before_failure": position,
         "lane": batch.lane,
@@ -289,6 +322,14 @@ def process_next_batch(engine, *, progress=None, chunk_limit=ANALYSIS_CHUNK_EVEN
                     options=(defer(StagedBatch.compressed_events),))
                 if batch.status != "pending" or batch.processed != start:
                     raise RuntimeError("Analysis cursor changed by another writer")
+                stats = dict(batch.stats or {})
+                previous = stats.get("last_failure") or {}
+                if (previous.get("shared_memory_full") is True
+                        and previous.get("cursor_before_failure") == start
+                        and db.get_bind().dialect.name == "postgresql"):
+                    # Avoid parallel-query DSM just for the affected transaction.
+                    # SET LOCAL expires on both commit and rollback.
+                    db.execute(text("SET LOCAL max_parallel_workers_per_gather = 0"))
                 from .worker import ingest_age_partitioned
                 report = ingest_age_partitioned(
                     db, events[start:end], namespace=batch.namespace,
@@ -297,8 +338,7 @@ def process_next_batch(engine, *, progress=None, chunk_limit=ANALYSIS_CHUNK_EVEN
                     counter_state_key="behavioral_discovery_pipeline:" + str(batch.shard),
                     last_ingest_state_key="last_ingest:" + str(batch.shard),
                     baseline_incomplete=snapshot["baseline_incomplete"],
-                    collection_mode=(batch.stats or {}).get("collection_mode"))
-                stats = dict(batch.stats or {})
+                    collection_mode=stats.get("collection_mode"))
                 if stats.pop("retry_after", None) is not None:
                     stats.pop("retry_count", None)
                     stats["last_retry_at"] = now()
@@ -332,12 +372,7 @@ def process_next_batch(engine, *, progress=None, chunk_limit=ANALYSIS_CHUNK_EVEN
                  snapshot["shard"], batch_id[:12], completed)
         return completed > 0
     except Exception as exc:
-        # Include the stable batch ID in the local traceback so the GUI can
-        # point to the exact log entry. Do not put traceback/SQL/log content in
-        # the database, HTML or the counts-only metrics endpoint.
-        LOG.exception(
-            "Analysis batch failed batch=%s lane=%s shard=%s stage=%s offset=%s; committed chunks retained",
-            batch_id, snapshot["lane"], snapshot["shard"], stage, chunk_start)
+        retry_delay = None
         with transaction(engine) as db:
             batch = db.get(StagedBatch, batch_id)
             if batch and batch.status == "pending" and batch.processed == chunk_start:
@@ -348,16 +383,19 @@ def process_next_batch(engine, *, progress=None, chunk_limit=ANALYSIS_CHUNK_EVEN
                 stats.pop("retry_after", None)
                 batch.status = "failed"
                 if (stage in ("ingest-chunk", "evaluate-network")
-                        and failure["database_sqlstate"] in TRANSIENT_STATES
+                        and (failure["database_sqlstate"] in TRANSIENT_STATES
+                             or failure["shared_memory_full"])
                         and attempts < len(RETRY_DELAYS)):
                     # No in-process sleep. A live batch still preempts delayed backfill.
-                    stats["retry_after"] = now() + RETRY_DELAYS[attempts]
+                    retry_delay = RETRY_DELAYS[attempts]
+                    stats["retry_after"] = now() + retry_delay
                     stats["retry_count"] = attempts + 1
                     batch.status = "pending"
                 batch.stats = stats
                 batch.attempts += 1
                 batch.last_error = (
-                    failure["exception_type"] +
+                    ("PostgreSQL shared memory full" if failure["shared_memory_full"]
+                     else failure["exception_type"]) +
                     (" (SQLSTATE " + failure["database_sqlstate"] + ")"
                      if failure["database_sqlstate"] else "") +
                     " at " + failure["stage"])
@@ -367,6 +405,16 @@ def process_next_batch(engine, *, progress=None, chunk_limit=ANALYSIS_CHUNK_EVEN
                     "retry_after": stats.get("retry_after"),
                     "lane": batch.lane,
                 })
+        context = (batch_id, snapshot["lane"], snapshot["shard"], stage, chunk_start)
+        if retry_delay is None:
+            LOG.exception(
+                "Analysis batch failed batch=%s lane=%s shard=%s stage=%s offset=%s; committed chunks retained",
+                *context)
+        else:
+            LOG.warning(
+                "Analysis retry scheduled batch=%s lane=%s shard=%s stage=%s offset=%s "
+                "SQLSTATE=%s shared_memory_full=%s delay=%ss",
+                *context, failure["database_sqlstate"], failure["shared_memory_full"], retry_delay)
         return False
 
 

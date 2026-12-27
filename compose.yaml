@@ -37,6 +37,7 @@ services:
       context: .
       dockerfile: deployment/postgres.Dockerfile
     image: deepsnout-postgres:local
+    shm_size: "${DEEPSNOUT_DB_SHM_SIZE:-1gb}"
     environment:
       POSTGRES_USER: postgres
       POSTGRES_DB: deepsnout

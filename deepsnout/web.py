@@ -24,7 +24,7 @@ from .security import (initialize_secrets, csrf_token, check_csrf, token_hash,
 from .normalize import parse_payload, digest
 from .splunk import SplunkSettings, validate_url
 from .worker import enqueue
-from .pipeline import queued_metrics, retry_failed_batch
+from .pipeline import queue_alerts, queued_metrics, retry_failed_batch
 from .analysis_progress import analysis_progress
 from .engine import EXPECTABLE
 from .finding_table import finding_csv, finding_table_row
@@ -923,7 +923,13 @@ def create_app(config=None):
 
             workers = {role: heartbeat(role) for role in ("ingest", "insight")}
             shards = metrics["analysis"]["shards"]
+            alerts = queue_alerts(db)
             for entry in shards:
+                heads = alerts.get(entry["shard"], [])
+                failed = {h["lane"] for h in heads if h["failed"]}
+                entry.update(live_blocked="live" in failed,
+                             backfill_blocked=bool(failed),
+                             automatic_retries=sum(not h["failed"] for h in heads))
                 entry.update(heartbeat(f"analysis_{entry['shard']}"))
             # Older clients check these group heartbeats. Report the least
             # recent member so a stopped process isn't hidden by a busy one.
@@ -1041,7 +1047,7 @@ def create_app(config=None):
                 request,"operations.html",user=user,states=states,
                 counts=counts,jobs=jobs,logs=logs,orphan=orphan,
                 psl=psl_available(),source_names=source_names,
-                pipeline=pipeline, staged_batches=staged,
+                pipeline=pipeline, staged_batches=staged, queue_alerts=queue_alerts(db),
                 failed_batches=failed_batches,
                 collection_lag_seconds=max(collection_lags) if collection_lags else None,
                 live_collection_lag_seconds=(

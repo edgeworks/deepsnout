@@ -6,9 +6,17 @@ DeepSnout turns existing endpoint telemetry into explainable investigation
 findings. It compares recent behavior with local history and suitable application
 peers rather than ranking computers by lifetime counts of rare hashes or IPs.
 
-**Status: 0.1.0a37, experimental local-first pilot.** Not a validated EDR, a SIEM, a
+**Status: 0.1.0a38, experimental local-first pilot.** Not a validated EDR, a SIEM, a
 production-capacity promise, or a probability-of-compromise model. Start with a
 limited source and known examples. See [the exact verification boundary](docs/testing.md).
+
+## Upgrade to v0.1.0a38
+
+From a37, follow the [proxy-aware database and worker update](docs/deployment.md#upgrade-from-a37).
+Recreate the database container on its existing volume to apply the new
+1 GiB shared-memory ceiling. Schema 5 and the observation storage budget stay
+unchanged. Operations highlights blocked lanes and scheduled retries separately
+from worker heartbeats. Already failed batches still need manual review.
 
 ## Upgrade to v0.1.0a37
 
@@ -318,8 +326,9 @@ on-premises server. Live analysis has priority over background work at each
 incomplete on live events if historical backfill is still outstanding.
 
 Unlike v0.1.0a26, neither the event-count backlog nor a failed detector job
-blocks source collection. A failed batch blocks only its analysis lane/shard,
-can be retried, and never silently advances its analysis cursor. Collection
+blocks source collection. A failed backfill head blocks routine polls and historical
+analysis on its shard. A failed live head blocks both lanes on that shard.
+Retry resumes at the last committed cursor. Collection
 stops only for actual collection failures, integrity failures, or a configured
 local store byte limit. Historical catch-up pauses at 75% of the store budget,
 reserving the remainder for fresh ingestion.
