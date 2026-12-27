@@ -8,6 +8,7 @@ import json
 import os
 import secrets
 import ssl
+import subprocess
 import sys
 import time
 import urllib.parse
@@ -48,6 +49,14 @@ def main():
     setup_token = sys.stdin.read().strip()
     if not setup_token or 'name="setup_token"' not in get("/setup"):
         raise RuntimeError("Requires an unconfigured, disposable deployment and setup token on stdin")
+    if os.getenv("GITHUB_ACTIONS") == "true":
+        # Test the effective mount in CI's default stack, not just the YAML.
+        size = subprocess.check_output(
+            ["docker", "compose", "exec", "-T", "db", "df", "-B1", "--output=size", "/dev/shm"],
+            text=True).splitlines()[-1]
+        if int(size) != 1024**3:
+            raise RuntimeError("Expected a 1 GiB PostgreSQL /dev/shm mount")
+        print("PostgreSQL /dev/shm verified at 1 GiB.")
     password = secrets.token_urlsafe(24)
     post("/setup", {"setup_token": setup_token, "username": "ci-admin", "password": password})
     get("/login")

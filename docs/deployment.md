@@ -20,6 +20,57 @@ read permissions; they are not bind-mounted from the host checkout. A separate
 bootstrap admin secret is mounted only in the DB service; the application role is
 not a PostgreSQL superuser and cannot create other databases or roles.
 
+## Upgrade from a37
+
+The database service now sets a 1 GiB ceiling on its private Linux `/dev/shm`
+mount. This is available on demand and shares VM memory with other processes.
+It does not change PostgreSQL shared_buffers, data volume size or the independent
+observation store budget. To choose another ceiling, set `DEEPSNOUT_DB_SHM_SIZE`
+in .env before recreating db. A restart alone keeps the previous mount size.
+
+Use the same Bash shell, exported proxy variables, Compose project, .env and
+named volumes. Keep the usual coordinated backups. This update reuses the
+existing database image and volume. Allow a brief outage for the database
+and application. Checkpoints survive, and no schema migration is needed.
+
+```bash
+(
+  set -eu
+  git switch main
+  git -c http.proxy="$HTTPS_PROXY" pull --ff-only origin main
+  sudo docker compose config --quiet
+  sudo --preserve-env=HTTP_PROXY,HTTPS_PROXY,NO_PROXY \
+    docker compose --progress=plain build \
+      --build-arg HTTP_PROXY --build-arg HTTPS_PROXY --build-arg NO_PROXY web
+  services=(web ingest-worker analysis-worker analysis-worker-b analysis-worker-c analysis-worker-d insight-worker)
+  sudo docker compose stop -t 120 "${services[@]}"
+  sudo docker compose up -d --no-deps --no-build --force-recreate --wait --wait-timeout 180 db
+  sudo docker compose exec -T db df -h /dev/shm
+  sudo docker compose up -d --no-deps --no-build --force-recreate "${services[@]}"
+  sudo docker compose exec -T web deepsnout version
+  sudo docker compose ps
+)
+```
+
+Confirm the new size, version 0.1.0a38 and all four detector heartbeats.
+If the database health check fails, inspect `sudo docker compose logs --tail=50 db`
+locally before starting the applications. Preserve the named volumes.
+
+Use **Operations → Failed analysis batches** to review any existing failures.
+Old 53100 records lack enough detail to distinguish a data-volume failure from
+a shared-memory failure. Correlate the database log at the failure time. Check
+`df -h` and `df -i` for both /dev/shm and /var/lib/postgresql/data inside db.
+Usage can fall again after a failed query releases its memory. Retry confirmed
+shared-memory failures once after the update and check that the cursor advances.
+If failures recur, check VM memory and swap activity before raising the limit.
+
+A blocked live queue head prevents analysis on both lanes of that shard. A
+blocked backfill head stops routine polls and historical analysis while the
+live tail can still run. The four shards are independent. Collection remains
+subject to storage limits. The authenticated pipeline metrics include
+`live_blocked`, `backfill_blocked` and `automatic_retries` (pending retry heads)
+per shard, without batch identifiers.
+
 ## Upgrade from a34
 
 Keep the same Compose directory, database, volumes, exported proxy variables and
@@ -62,8 +113,15 @@ The authenticated counts-only pipeline endpoint exposes the same per-shard
 values under `analysis.shards`.
 
 Analysis rechecks the queue after each committed chunk. Automatic retries are
-limited to PostgreSQL serialization failures, deadlocks and unavailable locks
-(40001, 40P01, 55P03) at the same offset after 5, 15 and 45 seconds.
+limited to PostgreSQL serialization failures, deadlocks, unavailable locks
+(40001, 40P01, 55P03) and confirmed shared-memory resize failures. Each
+chunk has at most three automatic retries, delayed by 5, 15 and 45 seconds.
+For 53100, the PostgreSQL primary diagnostic must also match the English
+POSIX shared-memory resize failure with “No space left on device”. Unrecognized
+or localized messages and regular disk-full errors require inspection.
+After a confirmed shared-memory error the next attempt uses
+`SET LOCAL max_parallel_workers_per_gather = 0` for the affected chunk
+transaction only. The four shard workers continue to operate independently.
 Live work still preempts delayed backfill. Other errors and exhausted retries
 remain visible for operator investigation. An old failed batch still requires
 manual review.
