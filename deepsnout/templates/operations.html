@@ -110,12 +110,13 @@
 </section>
 <section class="panel">
   <h2>Retained analysis state</h2>
-  <div class="chips">
-    {% for k,v in counts.items() %}
-    <span><strong>{{ '{:,}'.format(v or 0) }}</strong>{{ k|replace('_',' ') }}</span>
-    {% endfor %}
-    <span><strong>{{ '{:,}'.format(orphan or 0) }}</strong>Processes awaiting Event 1</span>
-  </div>
+  {% include "_retained_counts.html" %}
+  <p class="muted">≈ marks PostgreSQL estimates, which may lag. A dash means the count is available on demand. The receipt total uses the maintained counter when available.</p>
+  <form method="post" action="/operations/exact">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button class="quiet">Calculate exact counts</button>
+    <small>Scans retained tables once. This can take time and cause heavy disk reads.</small>
+  </form>
   <p class="muted">The receipt ledger stores fingerprints. Compressed normalized events, including sensitive paths, remain in the on-premises database during analysis and for two days afterward. They are never exported. Store budget controls the size of this particular table, not the whole PostgreSQL disk.</p>
   <details><summary>Latest analysis and retention report</summary>
     <pre>{{ {'analysis_shard_0':states.get('last_ingest:0',{}),'analysis_shard_1':states.get('last_ingest:1',{}),'analysis_shard_2':states.get('last_ingest:2',{}),'analysis_shard_3':states.get('last_ingest:3',{}),'retention':states.get('last_maintenance',{})}|pretty }}</pre>
@@ -128,7 +129,7 @@
   {% for j in jobs %}
   <tr>
     <td><a href="/jobs/{{ j.id }}">{{ j.kind }}</a></td>
-    <td>{{ j.payload.get('origin','unknown') if j.payload else 'unknown' }}</td>
+    <td>{{ j.origin or 'unknown' }}</td>
     <td>{{ source_names.get(j.source_id,'—') if j.source_id else '—' }}</td>
     <td>{{ j.status|replace('_',' ') }}</td><td>{{ j.created|utc }}</td><td>{{ j.started|utc }}</td>
     <td>{% if j.started and not j.finished %}{{ ((now-j.started)/60)|round(1) }} min{% elif j.started and j.finished %}{{ ((j.finished-j.started)/60)|round(1) }} min{% else %}—{% endif %}</td>
@@ -148,5 +149,16 @@
 <div class="audit-line"><strong>{{ a.actor }} &middot; {{ a.action }}</strong>
   <small>{{ a.created|utc }}</small><p>{{ a.detail }}</p></div>
 {% else %}<p>No actions recorded.</p>{% endfor %}
+</section>
+<section class="panel">
+  <details>
+    <summary>Dashboard timings · {{ "%.1f"|format(timings.values()|sum) }} ms before rendering</summary>
+    <p class="muted">Server time for this request. Queue includes throughput and storage. Response headers include rendering and total time.</p>
+    <div class="chips">
+      {% for name,ms in timings.items() %}
+      <span><strong>{{ "%.1f"|format(ms) }} ms</strong>{{ name|capitalize }}</span>
+      {% endfor %}
+    </div>
+  </details>
 </section>
 {% endblock %}

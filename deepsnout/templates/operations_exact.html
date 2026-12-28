@@ -1,0 +1,11 @@
+{% extends 'base.html' %}
+{% block content %}
+<a href="/operations">← Operations</a>
+<h1>Exact retained counts</h1>
+<section class="panel">
+  <p>Snapshot completed {{ now|utc }} in {{ "%.1f"|format(elapsed) }} ms.</p>
+  {% set approximate = [] %}
+  {% include "_retained_counts.html" %}
+  <p class="muted">Return to Operations for live worker and queue status. Resubmitting this form repeats the scan.</p>
+</section>
+{% endblock %}

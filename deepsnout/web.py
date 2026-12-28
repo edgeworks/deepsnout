@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import secrets
 from urllib.parse import urlsplit, urlencode
-from fastapi import FastAPI, Request, HTTPException
+from fastapi import Depends, FastAPI, Request, HTTPException
 from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -18,19 +18,18 @@ from .db import BinaryApproval, uid
 from .config import Config, Policy
 from .db import (make_engine, initialize, transaction, User, LoginSession, Source,
                  Job, Host, Coverage, BehaviorDay, Finding, Expectation, Audit,
-                 State, Seen, Process, Window, StagedBatch, policy, now, set_state, audit)
+                 State, Window, StagedBatch, policy, now, set_state, audit)
 from .security import (initialize_secrets, csrf_token, check_csrf, token_hash,
                        PASSWORDS, check_password, validate_password, crypto)
 from .normalize import parse_payload, digest
 from .splunk import SplunkSettings, validate_url
 from .worker import enqueue
 from .pipeline import queue_alerts, queued_metrics, retry_failed_batch
-from .analysis_progress import analysis_progress
+from .operations import Timings, dashboard_state, exact_counts, recent_batches, retained_counts
 from .engine import EXPECTABLE
 from .finding_table import finding_csv, finding_table_row
 from .finding_quality import (finding_quality_state, metrics_from_snapshot,
                               family_expectations, review_family, revoke_family)
-from .features import psl_available
 from .analytical_cohorts import analytical_cohort_state, anonymized_cohort_metrics
 from .peer_groups import (suggestion_state, peer_group_catalog, approve_suggestion,
                           reject_suggestion, create_manual_group, assign_host_group,
@@ -105,7 +104,7 @@ def create_app(config=None):
             raise HTTPException(403, "Your role cannot perform this action")
         return user
 
-    async def form_data(request):
+    async def form_data(request: Request):
         form = await request.form(max_files=1, max_fields=40, max_part_size=config.maximum_body)
         if not check_csrf(config, request.cookies.get("ds_csrf", ""), str(form.get("csrf", ""))):
             raise HTTPException(403, "Form expired or CSRF check failed; reload the page")
@@ -913,8 +912,7 @@ def create_app(config=None):
     def pipeline_metrics(request: Request):
         with transaction(engine) as db:
             login_user(request, db)
-            metrics = queued_metrics(db)
-            metrics["analysis"] = analysis_progress(db)
+            metrics = queued_metrics(db, with_progress=True)
 
             def heartbeat(role):
                 row = db.get(State, "worker_" + role)
@@ -1001,25 +999,56 @@ def create_app(config=None):
             audit(db, user.username, "analysis.batch.retry", batch_id)
         return RedirectResponse("/analysis/batches/" + batch_id, 303)
 
+    @app.post("/operations/exact", dependencies=[Depends(form_data)])
+    def operations_exact(request: Request):
+        # Run the deliberate scan in a sync handler, off the async event loop.
+        timing = Timings()
+        with transaction(engine) as db:
+            user = login_user(request, db, {"admin"})
+            timing.mark("auth")
+            counts = exact_counts(db)
+        timing.mark("exact")
+        if counts is None:
+            raise HTTPException(409, "An exact count is already running. Try again later.")
+        return timing.finish(view(request, "operations_exact.html", user=user,
+                                  counts=counts, elapsed=timing.parts["exact"]))
+
     @app.get("/operations")
     def operations(request: Request):
+        timing = Timings()
         with transaction(engine) as db:
-            user=login_user(request,db,{"admin"})
-            states={r.key:r.value for r in db.scalars(select(State))}
-            counts={m.__tablename__:db.scalar(select(func.count()).select_from(m))
-                    for m in [Host,Seen,Process,BehaviorDay,Window,Finding]}
-            orphan=db.scalar(select(func.count()).select_from(Process).where(Process.created.is_(None)))
-            jobs=db.scalars(select(Job).order_by(Job.created.desc()).limit(40)).all()
-            source_names={row.id:row.name for row in db.scalars(select(Source)).all()}
-            logs=db.scalars(select(Audit).order_by(Audit.created.desc()).limit(60)).all()
-            pipeline=queued_metrics(db)
-            pipeline["analysis"] = analysis_progress(db)
-            staged=db.execute(
-                select(StagedBatch.id, StagedBatch.status, StagedBatch.event_count,
-                       StagedBatch.processed, StagedBatch.collected_at,
-                       StagedBatch.last_error, StagedBatch.finished,
-                       StagedBatch.shard, StagedBatch.lane)
-                .order_by(StagedBatch.collected_at.desc()).limit(15)).all()
+            user = login_user(request, db, {"admin"})
+            timing.mark("auth")
+            sources = db.execute(select(Source.id, Source.name, Source.enabled, Source.checkpoint)).all()
+            source_names = {source.id: source.name for source in sources}
+            states = dashboard_state(db, sources)
+            collection_lags = []
+            live_collection_lags = []
+            for source in sources:
+                if not source.enabled:
+                    continue
+                tail = states.get("splunk_tail:" + source.id, {})
+                if source.checkpoint is not None:
+                    collection_lags.append(max(0, int(now()) - source.checkpoint))
+                current = (tail.get("checkpoint") if tail.get("active")
+                           else source.checkpoint)
+                if current is not None:
+                    live_collection_lags.append(max(0, int(now()) - current))
+            timing.mark("state")
+            counts, approximate = retained_counts(db, states)
+            timing.mark("retained")
+            jobs = db.execute(
+                select(Job.id, Job.kind, Job.source_id, Job.status, Job.created, Job.started,
+                       Job.finished, Job.error, Job.payload["origin"].as_string().label("origin"))
+                .order_by(Job.created.desc()).limit(40)).all()
+            timing.mark("jobs")
+            logs = db.scalars(select(Audit).order_by(Audit.created.desc()).limit(60)).all()
+            timing.mark("audit")
+            pipeline = queued_metrics(db, with_progress=True)
+            timing.mark("queue")
+            alerts = queue_alerts(db)
+            timing.mark("alerts")
+            staged = recent_batches(db)
             # A failed batch may be hundreds of positions behind the newest
             # collection. List failures separately instead of hiding them
             # behind the 15 most recent records.
@@ -1032,26 +1061,15 @@ def create_app(config=None):
                 ).where(StagedBatch.status == "failed")
                 .order_by(StagedBatch.collected_at.desc()).limit(100)
             ).all()
-            collection_lags=[]
-            live_collection_lags=[]
-            for source in db.scalars(select(Source).where(
-                    Source.enabled.is_(True))):
-                tail = states.get("splunk_tail:" + source.id, {})
-                if source.checkpoint is not None:
-                    collection_lags.append(max(0, int(now()) - source.checkpoint))
-                current = (tail.get("checkpoint") if tail.get("active")
-                           else source.checkpoint)
-                if current is not None:
-                    live_collection_lags.append(max(0, int(now()) - current))
-            return view(
-                request,"operations.html",user=user,states=states,
-                counts=counts,jobs=jobs,logs=logs,orphan=orphan,
-                psl=psl_available(),source_names=source_names,
-                pipeline=pipeline, staged_batches=staged, queue_alerts=queue_alerts(db),
-                failed_batches=failed_batches,
-                collection_lag_seconds=max(collection_lags) if collection_lags else None,
-                live_collection_lag_seconds=(
-                    max(live_collection_lags) if live_collection_lags else None))
+        timing.mark("batches")
+        response = view(
+            request, "operations.html", user=user, states=states, counts=counts,
+            approximate=approximate, jobs=jobs, logs=logs, source_names=source_names,
+            pipeline=pipeline, staged_batches=staged, queue_alerts=alerts,
+            failed_batches=failed_batches, timings=timing.parts,
+            collection_lag_seconds=max(collection_lags, default=None),
+            live_collection_lag_seconds=max(live_collection_lags, default=None))
+        return timing.finish(response)
 
     @app.get("/settings")
     def settings_page(request: Request):

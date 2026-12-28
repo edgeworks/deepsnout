@@ -1,0 +1,5 @@
+<div class="chips">
+  {% for name,value in counts.items() %}
+  <span><strong>{% if name in approximate %}≈ {% endif %}{{ '{:,}'.format(value) if value is not none else '—' }}</strong>{{ name|replace('_',' ') }}</span>
+  {% endfor %}
+</div>
