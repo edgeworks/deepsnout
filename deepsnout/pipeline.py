@@ -12,15 +12,14 @@ import re
 import time
 import zlib
 
-from sqlalchemy import select, func, delete, text
+from sqlalchemy import select, delete, text
 from sqlalchemy.orm import defer
 from .db import StagedBatch, State, now, transaction, set_state
 from .normalize import Event, digest
 from .engine import evaluate_windows
-from .analysis_progress import record_chunk
+from .analysis_progress import ANALYSIS_STATES, SHARD_COUNT, queue_groups, record_chunk
 
 LOG = logging.getLogger("deepsnout.pipeline")
-SHARD_COUNT = 4  # Changing this needs an explicit resharding migration.
 MAX_STORE_BYTES = max(1, int(os.getenv("DEEPSNOUT_STORE_BUDGET_GIB", "4"))) * 1024**3
 CATCHUP_RESERVE_FRACTION = 0.75
 MAX_BATCH_EVENTS = 100_000
@@ -36,7 +35,6 @@ SHM_FULL = re.compile(
     r'to [0-9]+ bytes: No space left on device'
 )
 STORE_RETAIN_DAYS = max(1, min(7, int(os.getenv("DEEPSNOUT_STORE_RETENTION_DAYS", "2"))))
-ANALYSIS_STATES = ("pending", "failed")
 LANES = ("live", "backfill")
 
 
@@ -48,42 +46,28 @@ def host_shard(namespace, host):
     return int(digest(namespace, host)[:8], 16) % SHARD_COUNT
 
 
-def queued_metrics(db):
-    grouped = db.execute(
-        select(StagedBatch.lane, StagedBatch.status,
-               func.count(), func.coalesce(func.sum(
-                   StagedBatch.event_count - StagedBatch.processed), 0))
-        .group_by(StagedBatch.lane, StagedBatch.status)).all()
-    pending = sum(int(count) for _, status, count, _ in grouped
-                  if status in ANALYSIS_STATES)
-    events = sum(int(remaining) for _, status, _, remaining in grouped
-                 if status in ANALYSIS_STATES)
-    failed = sum(int(count) for _, status, count, _ in grouped
-                 if status == "failed")
-    oldest = db.scalar(select(func.min(StagedBatch.collected_at)).where(
-        StagedBatch.status.in_(ANALYSIS_STATES)))
-    stored = int(db.scalar(select(func.coalesce(
-        func.sum(StagedBatch.store_bytes), 0))) or 0)
-    by_lane = {}
-    for lane in LANES:
-        rows = [(status, int(n), int(left))
-                for kind, status, n, left in grouped if kind == lane]
-        by_lane[lane] = {
-            "pending_batches": sum(n for status, n, _ in rows
-                                   if status in ANALYSIS_STATES),
-            "pending_events": sum(left for status, _, left in rows
-                                  if status in ANALYSIS_STATES),
-            "failed_batches": sum(n for status, n, _ in rows if status == "failed"),
+def queued_metrics(db, *, with_progress=False):
+    groups, progress = queue_groups(db, with_progress=with_progress)
+    active = [row for row in groups if row.status in ANALYSIS_STATES]
+    oldest = min((row.oldest for row in active), default=None)
+    stored = sum(int(row.stored) for row in groups)
+
+    def totals(rows):
+        return {
+            "pending_batches": sum(row.batches for row in rows),
+            "pending_events": sum(int(row.remaining) for row in rows),
+            "failed_batches": sum(row.batches for row in rows if row.status == "failed"),
         }
+
     return {
-        "pending_batches": pending, "pending_events": events,
-        "failed_batches": failed,
-        "oldest_batch_age_seconds": round(max(0, now() - oldest), 1) if oldest else 0,
+        **totals(active),
+        **({"analysis": progress} if with_progress else {}),
+        "oldest_batch_age_seconds": round(max(0, now() - oldest), 1) if oldest is not None else 0,
         "stored_bytes": stored, "store_budget_bytes": MAX_STORE_BYTES,
         "store_retention_days": STORE_RETAIN_DAYS,
         "storage_backpressure": stored >= MAX_STORE_BYTES,
         "storage_safety_note": "Configured observation-store budget, not disk free space",
-        "lanes": by_lane,
+        "lanes": {lane: totals([row for row in active if row.lane == lane]) for lane in LANES},
     }
 
 

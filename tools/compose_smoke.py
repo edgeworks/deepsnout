@@ -62,6 +62,8 @@ def main():
     get("/login")
     post("/login", {"username": "ci-admin", "password": password})
     assert json.loads(get("/api/status"))["endpoints"] == 0
+    assert "Dashboard timings" in get("/operations")
+    assert "Exact retained counts" in post("/operations/exact", {})
     post("/demo", {})
     state = wait_for_endpoints(2)
     # Legacy DS-EXEC-001 and DS-NET-001 are disabled on fresh installs.

@@ -6,9 +6,16 @@ DeepSnout turns existing endpoint telemetry into explainable investigation
 findings. It compares recent behavior with local history and suitable application
 peers rather than ranking computers by lifetime counts of rare hashes or IPs.
 
-**Status: 0.1.0a38, experimental local-first pilot.** Not a validated EDR, a SIEM, a
+**Status: 0.1.0a39, experimental local-first pilot.** Not a validated EDR, a SIEM, a
 production-capacity promise, or a probability-of-compromise model. Start with a
 limited source and known examples. See [the exact verification boundary](docs/testing.md).
+
+## Upgrade to v0.1.0a39
+
+From a38, follow the [proxy-aware update](docs/deployment.md#upgrade-from-a38).
+Operations keeps queue and worker health live, uses estimates for large retained
+tables and offers an explicit exact count. Expand **Dashboard timings** to see
+where the server spent time. No database restart or migration is needed.
 
 ## Upgrade to v0.1.0a38
 

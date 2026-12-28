@@ -20,6 +20,51 @@ read permissions; they are not bind-mounted from the host checkout. A separate
 bootstrap admin secret is mounted only in the DB service; the application role is
 not a PostgreSQL superuser and cannot create other databases or roles.
 
+## Upgrade from a38
+
+Use the existing checkout, Compose project, .env and exported proxy variables.
+Recreating only web applies the dashboard changes. The shared queue aggregation
+also benefits worker-side checks when workers are recreated. The commands below
+update all application services together. Collection and analysis pause briefly.
+Keep the database, its existing volume and the a38 shared-memory setting.
+
+```bash
+(
+  set -eu
+  git switch main
+  git -c http.proxy="$HTTPS_PROXY" pull --ff-only origin main
+  sudo docker compose config --quiet
+  sudo --preserve-env=HTTP_PROXY,HTTPS_PROXY,NO_PROXY \
+    docker compose --progress=plain build \
+    --build-arg HTTP_PROXY --build-arg HTTPS_PROXY --build-arg NO_PROXY web
+  services=(web ingest-worker analysis-worker analysis-worker-b analysis-worker-c analysis-worker-d insight-worker)
+  sudo docker compose up -d --no-deps --no-build --force-recreate -t 120 \
+    --wait --wait-timeout 180 "${services[@]}"
+  sudo docker compose exec -T web deepsnout version
+  sudo docker compose ps
+)
+```
+
+Check for version 0.1.0a39 and current heartbeats. Load **Operations** twice
+and expand **Dashboard timings** at the bottom. The first visit can include
+template compilation. Each value measures elapsed server time for that section.
+The Server-Timing response header also includes rendering and the handler total.
+These times exclude browser work, network transfer and waiting for a web thread.
+For successful requests taking at least one second the web log includes section
+names and durations only. The exact report has a separate `exact` measurement.
+
+```bash
+sudo docker compose logs --since=30m web | grep -F 'Slow Operations request'
+```
+
+**Retained analysis state** uses the maintained event receipt counter when
+available. Values marked ≈ come from PostgreSQL statistics and may lag, especially
+after a reset. Missing values, including missing process creation counts and
+unavailable SQLite estimates, display a dash. **Calculate exact counts** runs
+a separate, read-only snapshot and can cause significant disk reads. PostgreSQL
+allows one such report at a time. No background recount is scheduled. Estimates
+never control ingestion limits, detection, queue status or retention.
+
 ## Upgrade from a37
 
 The database service now sets a 1 GiB ceiling on its private Linux `/dev/shm`
@@ -209,8 +254,8 @@ pilot appropriate. Restrict ports 80/443 to the intended analyst/admin network.
 
 ## Health and retention
 
-Operations shows heartbeat, queue/errors, row counts, missing process context,
-libpsl availability and latest ingestion/maintenance reports. Minimum source
+Operations shows heartbeats, queue errors, retained count estimates, dashboard
+timings and the latest ingestion and maintenance reports. Minimum source
 coverage is visible on findings. No input is not a clean endpoint verdict.
 Tune explicit limits in Analysis policy; a failed slice does not advance a cursor.
 A full queue/fingerprint cap requires investigation, not silent data dropping.

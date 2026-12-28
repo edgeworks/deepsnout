@@ -1,4 +1,21 @@
-# Verification report - 0.1.0a38
+# Verification report - 0.1.0a39
+
+## Operations query workload
+
+Synthetic tests capture the SQL issued by the normal dashboard request. They
+check for a single queue aggregate, scoped state reads, no direct reads of the
+six retained tables, and no staged payloads, source secrets or job reports.
+Other cases cover zero and invalidated counters, estimate labels, admin and
+CSRF enforcement, overlapping PostgreSQL count reports, per-shard time
+windows, and timing headers and logs. The disposable Compose smoke test
+opens both views after administrator setup.
+
+A local PostgreSQL 16.2 comparison used 1,000,000 synthetic receipts, 250,000
+process contexts and 40,000 completed batches on a memory-backed filesystem.
+After one warm-up GET per build, median TestClient latency across six requests
+was 160 ms on a38 and 40 ms on a39. This measures server work in a synthetic
+environment. It does not predict production latency or physical disk throughput.
+The queue aggregate still reads retained batch metadata on each visit.
 
 ## Shared-memory recovery and queue health
 
