@@ -28,7 +28,7 @@ exact dates, identifiers and free text. Exact volumes and small counts can still
 reveal operational information. This is not differential privacy.
 
 As of v0.1.0a33 the additional `promotion_shadow` section includes only
-[shadow evaluation counts](binary-review.md#shadow-only). Automatic matches do
+[shadow evaluation counts](binary-review.md#historical-replay). Automatic matches do
 not count as analyst decisions in the historical replay.
 
 ## Shadow workload in report version 3
@@ -84,7 +84,11 @@ the retained creation and closure intervals. Each finding that joined an
 already open review counts under `joined_open_card`. The next arrival after
 the last member closed opens a new review. Automatically expected findings
 count under `auto_expected` and never create a new review at arrival.
-These two counts plus `new_reviews` sum to `findings_created`.
+From a40 these two counts, `new_reviews` and `routed_outside_inbox` sum to
+`findings_created`. The latter routing count excludes Discovery and Delayed
+from reconstructed inbox volume. A legacy record later archived still counts
+on its original arrival day. The historical shadow comparison includes late
+holds and can differ from the live workload.
 `days_ago_01` is yesterday UTC and `days_ago_30` is the oldest complete day.
 Reconstruction includes matching cards open before the window. It cannot
 reproduce past GUI states exactly, including reopenings, changes to protected

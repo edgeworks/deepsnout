@@ -1,4 +1,15 @@
-# Verification report - 0.1.0a39
+# Verification report - 0.1.0a40
+
+## Phase 2 production routing
+
+Synthetic tests exercise the worker, inbox and table filters, two-signal
+promotion, sibling escalation, incomplete input, the 24-hour boundary, prior
+archived evidence, automatic matches, Undo, analyst ownership, scan limits,
+endpoint coverage and counts-only replay. Archive tests cover preview,
+transaction rollback, repeat execution and protected cases. These tests do
+not measure production recall, local cleanup volume or steady-state workload.
+The only live data change occurs when an operator runs the upgrade locally.
+
 
 ## Operations query workload
 

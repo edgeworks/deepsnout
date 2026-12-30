@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
 from sqlalchemy import select, func, delete, or_
-from . import __version__, binary_review
+from . import __version__, binary_review, promotion
 from .db import BinaryApproval, uid
 from .config import Config, Policy
 from .db import (make_engine, initialize, transaction, User, LoginSession, Source,
@@ -232,6 +232,8 @@ def create_app(config=None):
             query = select(Finding, Host).join(Host)
             if status == "open":
                 query = query.where(Finding.state.in_(["new", "investigating", "malicious"]))
+            elif status in ("promoted", "held", "pending"):
+                query = query.where(Finding.state == "new", promotion.ROUTE == status)
             elif status != "all":
                 query = query.where(Finding.state == status)
             if q:
@@ -248,7 +250,9 @@ def create_app(config=None):
             counts = {"open": db.scalar(select(func.count()).select_from(Finding).where(Finding.active_key.is_not(None))),
                 "endpoints": db.scalar(select(func.count()).select_from(Host)),
                 "sources": db.scalar(select(func.count()).select_from(Source).where(Source.enabled.is_(True)))}
-            return view(request, "inbox.html", decision=binary_notice(request, db, user),
+            routing = db.get(State, promotion.STATUS)
+            return view(request, "inbox.html", routing=routing.value if routing else None,
+                        decision=binary_notice(request, db, user),
                         user=user, rows=rows, counts=counts, grouped=grouped, total=total, status=status, q=q, page=max(1,page))
 
     # This read-only view is intentionally before /findings/{finding_id}.
@@ -256,6 +260,7 @@ def create_app(config=None):
     TABLE_PAGE_SIZE = 100
     CSV_EXPORT_LIMIT = 10000
     TABLE_STATES = ("open", "new", "investigating", "malicious",
+                    "promoted", "held", "pending", "discovery", "delayed", "archived",
                     "resolved", "expected", "all")
     TABLE_CATEGORIES = ("all", "rare_application", "rare_launch_relationship")
     TABLE_SORTS = ("when", "detector", "hostname", "parent", "process", "trigger")
@@ -275,6 +280,8 @@ def create_app(config=None):
         state = filters["status"]
         if state == "open":
             query = query.where(Finding.state.in_(("new", "investigating", "malicious")))
+        elif state in ("promoted", "held", "pending"):
+            query = query.where(Finding.state == "new", promotion.ROUTE == state)
         elif state != "all":
             query = query.where(Finding.state == state)
         if filters["detector"]:

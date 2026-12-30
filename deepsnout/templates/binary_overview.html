@@ -3,7 +3,7 @@
 <a class="back" href="/">&larr; Investigation inbox</a>
 <header class="page-heading"><div><p class="eyebrow">REVIEW POLICY</p>
 <h1>Binary approvals</h1>
-<p>New matching arrivals remain searchable under <a href="/findings/table?status=expected">Expected</a>. <a href="#active">Manage active rules</a> to stop future matches only. <a href="#shadow">Jump to shadow evaluation &darr;</a></p></div></header>
+<p>New matching arrivals remain searchable under <a href="/findings/table?status=expected">Expected</a>. <a href="#active">Manage active rules</a> to stop future matches only. <a href="#shadow">Jump to historical replay &darr;</a></p></div></header>
 <section class="panel" id="history">
 <h2>Approval history</h2>
 <p>Undo stops the selected rule and reopens its retained findings, including automatic matches. Later analyst decisions stay in place.</p>
@@ -50,7 +50,7 @@
 {% set inbox = shadow.production_reviews %}
 {% set traffic = inbox.reconstructed_30d %}
 <header class="page-heading"><div>
-  <p class="eyebrow">PRODUCTION · SNAPSHOT {{ shadow.at|utc }}</p>
+  <p class="eyebrow">LIVE INBOX · SNAPSHOT {{ shadow.at|utc }}</p>
   <h2>Review workload</h2>
   <p>The snapshot uses the same grouping as the open inbox. Activity since the snapshot may change the live count.</p>
 </div></header>
@@ -61,21 +61,23 @@
 </section>
 <section class="panel">
   <h3>New reviews per complete UTC day</h3>
-  <p>{{ traffic.findings_created }} arrivals · {{ traffic.joined_open_card }} joined open reviews · {{ traffic.auto_expected }} automatically expected. Demo findings excluded.</p>
-  <p class="muted">These estimates apply the current grouping to recorded creation and closure times. Past reopenings and state changes may be missing.</p>
+  <p>{{ traffic.findings_created }} arrivals · {{ traffic.joined_open_card }} joined open reviews · {{ traffic.auto_expected }} automatically expected · {{ traffic.routed_outside_inbox|default(0) }} routed to Discovery or Delayed. Demo findings excluded.</p>
+  <p class="muted">Active endpoints recorded Sysmon Event 1 on that UTC day. A dash indicates unavailable or zero coverage. These estimates apply the current grouping to recorded creation and closure times. Past reopenings and state changes may be missing.</p>
   <details><summary>Show all 30 days</summary>
-    <div class="table-wrap"><table><thead><tr><th>UTC days ago</th><th>New reviews</th><th>Daily target</th></tr></thead><tbody>
+    <div class="table-wrap"><table><thead><tr><th>UTC days ago</th><th>New reviews</th><th>Active endpoints</th><th>Reviews per 1,000</th><th>Daily target</th></tr></thead><tbody>
     {% for offset in range(1,31) %}
       {% set n = traffic.daily_new_reviews['days_ago_%02d'|format(offset)] %}
-      <tr><td>{{ offset }}</td><td>{{ n }}</td><td>{{ 'Above target' if n >= 12 else 'Under 12' }}</td></tr>
+      {% set active = (shadow.active_endpoints|default({})).get('days_ago_%02d'|format(offset)) %}
+      <tr><td>{{ offset }}</td><td>{{ n }}</td><td>{{ active or '—' }}</td>
+      <td>{{ '%.2f'|format(n*1000/active) if active else '—' }}</td><td>{{ 'Above target' if n >= 12 else 'Under 12' }}</td></tr>
     {% endfor %}
     </tbody></table></div>
   </details>
 </section>
 {% endif %}
-<header class="page-heading" id="shadow"><div><p class="eyebrow">SHADOW ONLY · NO INBOX CHANGES</p>
-<h2>Which findings would warrant investigation?</h2>
-<p>30 complete UTC arrival days of DS-BEH-001. Each event uses the preceding 28 days of available evidence. Two or more signals would promote a finding.</p></div></header>
+<header class="page-heading" id="shadow"><div><p class="eyebrow">HISTORICAL REPLAY · PHASE 2 IS LIVE</p>
+<h2>How did the two-signal rule perform?</h2>
+<p>30 complete UTC arrival days of DS-BEH-001. Each event uses the preceding 28 days of available evidence. The replay includes late holds and archived history. Live routing separates arrivals over 24 hours late and preserves earlier promotions.</p></div></header>
 {% if shadow and shadow.status=='complete' and shadow.production_reviews %}
 {% set c = shadow.counts %}
 <section class="stats">

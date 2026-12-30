@@ -62,6 +62,13 @@ def main():
     get("/login")
     post("/login", {"username": "ci-admin", "password": password})
     assert json.loads(get("/api/status"))["endpoints"] == 0
+    for route in ("promoted", "held", "discovery", "delayed", "archived"):
+        assert "Phase 2" in get("/?status=" + route)
+    if os.getenv("GITHUB_ACTIONS") == "true":
+        preview = subprocess.check_output(
+            ["docker", "compose", "exec", "-T", "web", "deepsnout", "archive-legacy"],
+            text=True)
+        assert json.loads(preview) == {"status": "preview", "eligible": 0}
     assert "Dashboard timings" in get("/operations")
     assert "Exact retained counts" in post("/operations/exact", {})
     post("/demo", {})

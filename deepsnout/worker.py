@@ -808,7 +808,8 @@ def refresh_promotion_shadow(engine, stamp):
 
 
 def tick_insight(engine, config, guard=lambda: None):
-    """Run expensive fleet discovery only when spare analytical capacity exists."""
+    """Route incoming reviews even when background fleet analysis is paused."""
+    from .promotion import STATUS, INTERVAL, refresh_routing
     from .pipeline import queued_metrics
     with transaction(engine) as db:
         pressure = queued_metrics(db)
@@ -840,8 +841,13 @@ def tick_insight(engine, config, guard=lambda: None):
         operator = next((j for j in jobs if isinstance(j.payload, dict)
                          and j.payload.get("origin") == "operator"), None)
         job = operator or (jobs[0] if jobs and not busy else None)
+        routing = db.get(State, STATUS)
+        route_due = not routing or stamp - routing.value["at"] >= INTERVAL
         shadow = db.get(State, "promotion_shadow")
         due = not busy and (not shadow or stamp - shadow.value.get("at", 0) >= 3600)
+    if route_due:
+        guard()
+        refresh_routing(engine, stamp)
     if due and not operator:
         guard()
         refresh_promotion_shadow(engine, stamp)

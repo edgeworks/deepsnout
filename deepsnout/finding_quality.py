@@ -14,7 +14,7 @@ import hashlib
 import ntpath
 import re
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from .db import Finding, Host, State, now, set_state, audit
 
@@ -150,8 +150,10 @@ def review_family(db, identifier, actor, reason, suppress_days=0):
         chunk = ids[offset:offset + 400]
         rows = db.execute(
             select(Finding, Host).join(Host, Finding.host_id == Host.id)
-            .where(Finding.id.in_(chunk))).all()
+            .where(Finding.id.in_(chunk)).order_by(Finding.id).with_for_update(of=Finding)).all()
         for finding, host in rows:
+            if finding.state in ("archived", "delayed", "discovery"):
+                raise ValueError("Family membership changed; refresh and review again")
             if family_signature(host.namespace, finding.detector,
                                 finding.evidence) != identifier:
                 raise ValueError("Family membership changed; refresh and review again")
@@ -298,6 +300,7 @@ def refresh_finding_quality(db, clock=None):
     query = (select(Finding, Host)
              .join(Host, Finding.host_id == Host.id)
              .where(Finding.state.in_(("new", "investigating", "malicious")),
+                    func.coalesce(Finding.evidence["triage"]["route"].as_string(), "") != "pending",
                     Host.namespace != "demo")
              .order_by(Finding.last_seen.desc(), Finding.id.asc())
              .limit(MAX_SOURCE_FINDINGS + 1))

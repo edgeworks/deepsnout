@@ -1,0 +1,8 @@
+{% if f.evidence.triage %}
+  {% set triage = f.evidence.triage %}
+  <p><strong>{{ triage.route|capitalize }}</strong>
+    {% for signal in triage.signals %} · {{ signal|replace('_',' ') }}{% endfor %}
+    {% if triage.reason %} · {{ triage.reason|replace('_',' ') }}{% endif %}
+    {% if triage.route == 'discovery' and not triage.signals %} · No promotion signals{% endif %}
+  </p>
+{% endif %}
