@@ -17,7 +17,7 @@ def main():
     parser.add_argument("command", choices=["secrets", "init", "migrate-v2", "migrate-v3", "migrate-v4", "migrate-v5", "serve", "ingest-worker",
         "analysis-worker", "insight-worker", "setup-token",
         "worker-health", "reset-password", "version", "validate-cohorts",
-        "retire-legacy-detectors", "analyze-backlog"])
+        "retire-legacy-detectors", "analyze-backlog", "archive-legacy"])
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--username")
@@ -28,7 +28,7 @@ def main():
     parser.add_argument("--recover-interrupted", action="store_true",
                         help="With migrate-v2, mark stopped v1 jobs as failed")
     parser.add_argument("--confirm", action="store_true",
-                        help="Confirm permanent deletion of DS-NET-001 findings")
+                        help="Apply the selected retirement or archival command")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     if args.command == "version":
@@ -95,6 +95,12 @@ def main():
     if args.command == "migrate-v4":
         from .db import migrate_v4
         print(migrate_v4(engine))
+        return
+    if args.command == "archive-legacy":
+        from .promotion import archive_legacy
+        with transaction(engine) as db:
+            result = archive_legacy(db, confirm=args.confirm)
+        print(json.dumps(result, sort_keys=True))
         return
     if args.command == "retire-legacy-detectors":
         from .cleanup import preview_retirement, retire_legacy_detectors

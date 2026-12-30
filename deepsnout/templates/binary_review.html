@@ -35,7 +35,7 @@
   <p>These executions share a binary and launch context. Names, paths and hosts may differ. Inspect individual findings before approval.</p>
   <div class="table-wrap"><table><thead><tr><th>Last seen</th><th>Endpoint</th><th>Image</th><th>Occurrences</th><th>State</th></tr></thead><tbody>
   {% for f,h in members %}
-    <tr><td>{{ f.last_seen|utc }}</td><td>{{ h.name }}</td><td><a href="/findings/{{ f.id }}">{{ f.evidence.process.image or f.evidence.process.app }}</a></td><td>{{ f.occurrences }}</td><td>{{ f.state }}</td></tr>
+    <tr><td>{{ f.last_seen|utc }}</td><td>{{ h.name }}</td><td><a href="/findings/{{ f.id }}">{{ f.evidence.process.image or f.evidence.process.app }}</a></td><td>{{ f.occurrences }}</td><td>{{ f.state }}{% include '_route.html' %}</td></tr>
   {% endfor %}
   </tbody></table></div>
   <div class="pagination">{% if page>1 %}<a href="?page={{ page-1 }}">&larr; Previous</a>{% endif %}<span>Page {{ page }}</span>{% if page*75<size %}<a href="?page={{ page+1 }}">Next &rarr;</a>{% endif %}</div>

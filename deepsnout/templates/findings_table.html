@@ -21,7 +21,7 @@
     </label>
     <label>Status
       <select name="status">
-        {% for name in ['open','new','investigating','malicious','resolved','all'] %}
+        {% for name in ['open','promoted','held','pending','discovery','delayed','archived','new','investigating','malicious','resolved','expected','all'] %}
         <option value="{{ name }}" {% if filters.status == name %}selected{% endif %}>{{ name|capitalize }}</option>
         {% endfor %}
       </select>

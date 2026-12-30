@@ -56,16 +56,20 @@ def review_identity(*, at_creation=False):
 def inbox_groups(db, query, page):
     """Partition before pagination. Protected rows always get their own card."""
     group = review_identity()
+    promoted = Finding.evidence["triage"]["route"].as_string() == "promoted"
     grouped = query.with_only_columns(
         func.min(Finding.id).label("representative"), func.count().label("members"),
         func.count(func.distinct(Finding.host_id)).label("hosts"),
         func.max(Finding.last_seen).label("latest"),
-        func.max(case((Finding.priority == "high", 1), else_=0)).label("urgent")
+        func.max(case((Finding.priority == "high", 1),
+                      (Finding.state.in_(("investigating", "malicious")), 1),
+                      else_=0)).label("urgent"),
+        func.min(case((promoted, Finding.id))).label("promoted")
     ).group_by(group).subquery()
     total = db.scalar(select(func.count()).select_from(grouped))
     cards = db.execute(select(Finding, Host, grouped.c.members, grouped.c.hosts, grouped.c.latest)
-        .join(Host, Host.id == Finding.host_id).join(grouped, grouped.c.representative == Finding.id)
-        .order_by(grouped.c.urgent.desc(), grouped.c.latest.desc(), Finding.id)
+        .join(Host, Host.id == Finding.host_id).join(grouped, func.coalesce(grouped.c.promoted, grouped.c.representative) == Finding.id)
+        .order_by(grouped.c.urgent.desc(), grouped.c.promoted.is_not(None).desc(), grouped.c.latest.desc(), Finding.id)
         .offset((page-1)*30).limit(30)).all()
     return total, cards
 
@@ -77,12 +81,16 @@ def _open(key):
 
 
 def _token(key, rows):
-    return digest(key, [(f.id, f.state, f.priority, f.occurrences, float(f.last_seen)) for f, _ in rows])
+    return digest(key, [
+        (f.id, f.state, f.priority, f.occurrences, float(f.last_seen),
+         f.evidence.get("triage") if isinstance(f, Finding) else f.triage)
+        for f, _ in rows])
 
 
 def review_page(db, key, page):
     summary = db.execute(select(Finding.id, Finding.state, Finding.priority,
-                               Finding.occurrences, Finding.last_seen, Finding.host_id)
+                               Finding.occurrences, Finding.last_seen, Finding.host_id,
+                               Finding.evidence["triage"].label("triage"))
                          .where(Finding.binary_key == key, Finding.state.in_(OPEN))
                          .order_by(Finding.id)).all()
     if not summary:
@@ -202,6 +210,9 @@ def history(db, page=1, *, decision_id=None):
 
 def detach(f):
     """Later analyst dispositions supersede the link to a reversible decision."""
+    # Explicit analyst actions, including Undo, own the disposition from here on.
+    if f.evidence.get("triage", {}).get("route") in ("pending", "discovery", "delayed"):
+        f.evidence = dict(f.evidence, triage=dict(f.evidence["triage"], route="manual"))
     if "binary_decision" in f.evidence:
         f.evidence = {k: v for k, v in f.evidence.items() if k != "binary_decision"}
 

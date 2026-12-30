@@ -20,6 +20,36 @@ read permissions; they are not bind-mounted from the host checkout. A separate
 bootstrap admin secret is mounted only in the DB service; the application role is
 not a PostgreSQL superuser and cannot create other databases or roles.
 
+## Upgrade from a39
+
+Use your existing schema 5 Compose project, .env, exported proxy variables,
+named volumes and [coordinated backups](#backups-and-recovery). In the checkout
+run the following commands together. The script builds the application image,
+checks its version and previews the eligible finding count before pausing the
+web and worker services. It then applies the one-time archive and recreates
+those services. The database and Caddy stay up.
+
+```bash
+git switch main &&
+git -c http.proxy="$HTTPS_PROXY" pull --ff-only origin main &&
+bash tools/upgrade-a40.sh
+```
+
+The command `deepsnout archive-legacy` previews only. The script uses
+`--confirm` while the applications are stopped. One transaction closes untouched
+new review-priority DS-BEH-001, DS-EXEC-001/002 and DS-NET-001 records as
+Archived. It skips demo hosts, routed records, recorded individual analyst
+actions, high priority and all other states. The count is individual findings,
+not grouped cards. It releases the active keys, keeps evidence, resets cached
+reports and records the total in the audit trail. It grants no approvals.
+Rerunning after commit skips the archive. A failed transaction rolls back.
+Correct the failure and rerun the script if it stopped before service startup.
+
+Verify version 0.1.0a40, healthy workers and **Inbox → Promoted**. The archive
+is visible under **Archived**. Open and closed records keep their original event
+times. A pending warning that persists calls for checking the insight worker.
+See [production routing](binary-review.md#production-routing) for details.
+
 ## Upgrade from a38
 
 Use the existing checkout, Compose project, .env and exported proxy variables.

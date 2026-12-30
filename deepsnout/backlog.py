@@ -57,6 +57,7 @@ class Lead:
     arrival_card: str | None = None
     demo: bool = False
     collection_mode: str | None = None
+    route: str | None = None
 
 
 def _mapping(value):
@@ -111,7 +112,7 @@ def _lead(row):
                 partial, row.detector, "binary_approval" in evidence, arrival_eligible, flags_known,
                 getattr(row, "id", None), getattr(row, "current_card", None),
                 getattr(row, "arrival_card", None), row.namespace == "demo",
-                evidence.get("collection_mode"))
+                evidence.get("collection_mode"), _mapping(evidence.get("triage")).get("route"))
 
 
 def _partition(rows, key):
@@ -460,7 +461,7 @@ def review_counts(rows, end_day):
     current = [r for r in rows if r.state in OPEN]
     cards = Counter(r.current_card for r in current)
     daily = Counter()
-    raw, automatic, joined = 0, 0, 0
+    raw, automatic, joined, diverted = 0, 0, 0, 0
     start = (end_day - DAYS) * DAY
     ended = {}
     # Include pre-window cards still open when the observation window started.
@@ -470,6 +471,9 @@ def review_counts(rows, end_day):
             continue
         in_window = r.created >= start
         raw += int(in_window)
+        if r.route in ("discovery", "delayed"):
+            diverted += int(in_window)
+            continue
         if r.auto_expected:
             automatic += int(in_window)
             continue
@@ -490,6 +494,7 @@ def review_counts(rows, end_day):
         "inbox_demo_findings": sum(r.demo for r in current),
         "reconstructed_30d": {
             "findings_created": raw, "auto_expected": automatic, "joined_open_card": joined,
+            "routed_outside_inbox": diverted,
             "new_reviews": sum(series.values()), "peak_new_reviews": max(series.values()),
             "days_at_or_above_12": sum(n >= 12 for n in series.values()),
             "daily_new_reviews": series,

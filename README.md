@@ -6,9 +6,16 @@ DeepSnout turns existing endpoint telemetry into explainable investigation
 findings. It compares recent behavior with local history and suitable application
 peers rather than ranking computers by lifetime counts of rare hashes or IPs.
 
-**Status: 0.1.0a39, experimental local-first pilot.** Not a validated EDR, a SIEM, a
+**Status: 0.1.0a40, experimental local-first pilot.** Not a validated EDR, a SIEM, a
 production-capacity promise, or a probability-of-compromise model. Start with a
 limited source and known examples. See [the exact verification boundary](docs/testing.md).
+
+## Upgrade to v0.1.0a40
+
+Phase 2 is live for new DS-BEH-001 leads. From a39, follow the
+[proxy-aware upgrade and one-time archive](docs/deployment.md#upgrade-from-a39).
+The Promoted view isolates new investigations. Discovery, Delayed and Archived
+remain searchable. No schema migration, Phase 1 switch or database restart.
 
 ## Upgrade to v0.1.0a39
 
@@ -64,8 +71,8 @@ Earlier release instructions below describe only their respective releases.
 ## Implemented
 
 - Live binary-context grouping and analyst approvals in the inbox. Individual
-  evidence remains available. The insight worker separately evaluates promotion
-  criteria in shadow mode. See [binary reviews](docs/binary-review.md).
+  evidence remains available. The insight worker routes eligible findings using two
+  signals and keeps a historical replay for comparison. See [binary reviews](docs/binary-review.md).
 
 - [Read-only backlog analysis and counts-only export](docs/backlog-analysis.md).
   Run `docker compose exec -T web deepsnout analyze-backlog > deepsnout-backlog.json`

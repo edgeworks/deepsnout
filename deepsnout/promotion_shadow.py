@@ -1,4 +1,4 @@
-"""Read-only model evaluation over retained findings. Never imported by the live detector."""
+"""Shared signal evaluation and the independent completed-day comparison report."""
 from collections import Counter, defaultdict
 from heapq import nsmallest
 
@@ -69,9 +69,9 @@ def _workflow_signals(targets, repeated):
     return workflow
 
 
-def evaluate(rows, end_day, identifiers=None, *, outcomes=None):
-    """Score completed arrival days against evidence available before each event day."""
-    start = end_day - EVALUATION_DAYS
+def evaluate(rows, end_day, identifiers=None, *, outcomes=None, days=EVALUATION_DAYS):
+    """Score the requested arrival days against evidence available before each event day."""
+    start = end_day - days
     scores, held, promoted = Counter(), Counter(), Counter()
     samples = []
     by_event = defaultdict(list)
@@ -165,7 +165,7 @@ def evaluate(rows, end_day, identifiers=None, *, outcomes=None):
     for reason in REASONS:
         for prefix in ("held_", "last_7d_held_"):
             counts[prefix + reason] = scores[prefix + reason]
-    counts.update(complete_utc_days=EVALUATION_DAYS, peak_promotions=max(daily),
+    counts.update(complete_utc_days=days, peak_promotions=max(daily),
                   reviews_including_held=sum(workload), peak_including_held=max(workload),
                   days_at_or_above_12_including_held=sum(n >= 12 for n in workload),
                   days_at_or_above_12=sum(n >= 12 for n in daily))
@@ -285,6 +285,8 @@ def snapshot(db, clock):
     from .backlog import _read, review_counts
 
     end = int(clock // DAY)
+    from .promotion import endpoint_activity
     rows = _read(db, end - DAYS)
-    return dict(at=clock, status="complete", production_reviews=review_counts(rows, end),
+    return dict(at=clock, status="complete", active_endpoints=endpoint_activity(db, end),
+                production_reviews=review_counts(rows, end),
                 **report(rows, end, local=True))

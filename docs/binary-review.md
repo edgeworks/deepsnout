@@ -1,4 +1,41 @@
-# Binary reviews and shadow evaluation · v0.1.0a37
+# Binary reviews and Phase 2 · v0.1.0a40
+
+## Production routing
+
+See the [upgrade from a39](deployment.md#upgrade-from-a39) for backlog cleanup.
+There is no mode switch. Ordinary review-priority DS-BEH-001 findings outside
+demo enter the inbox pending analysis, unless they match an existing analyst
+decision or arrive over 24 hours after the event. Those late arrivals have a
+separate Delayed view. Protected findings remain visible. No daily cap is applied.
+
+The insight worker checks about once a minute, including during catch-up. It
+processes the oldest pending UTC arrival day first. Two or more signals open
+a promoted review. Zero or one goes to Discovery. Incomplete evidence stays
+in the inbox as Held. Use the Promoted filter to see individual promotions.
+The default inbox keeps binary grouping and puts protected cards first, then
+promotions. Open the evidence to see contributing signals or the hold reason.
+Each view supports endpoint search. The findings table also searches process
+paths and parents. Investigate a Discovery or Delayed item to bring it back
+to the inbox. Existing approval, Undo and revocation rules still apply.
+
+The scorer below also powers production. Live scoring uses same-day siblings
+available at each pass. Later candidates on that arrival day can promote an
+earlier Discovery member. The worker never withdraws a promotion. Failed
+scoring or more than 100,000 input findings leave pending rows in the inbox
+with a warning. Collection, receipt accounting and detector thresholds are
+unchanged. Discovery, Delayed and Archived are retained under the closed
+finding policy (90 days by default). Each releases its active key, preserving
+eligibility for future findings. None grants future trust.
+
+**Binary approvals & workload** reconstructs daily card openings from retained
+arrival and closure times. Active endpoints have non-demo Sysmon Event 1
+coverage on the same UTC day. The rate is reviews per 1,000 of these endpoints.
+It is omitted when coverage is unavailable. Arrival days may differ from
+event days during recovery. Historical replay still includes older arrivals
+and delayed holds for comparison. Replay samples do not route live findings.
+
+The following sections document earlier upgrades and the reference replay.
+
 
 ## Update from a35 or a36 on schema 5
 
@@ -111,7 +148,7 @@ approvals & shadow**. A stale snapshot can indicate worker pressure.
   The group scope is not a verified signer, command line or full path. Multiple
   uses of a signed tool can have the same coarse flags.
 
-## Shadow only
+## Historical replay
 
 Hourly, when ingestion pressure permits, the insight worker evaluates the last
 30 completed UTC arrival days using 28 preceding event days for each event.
@@ -138,7 +175,7 @@ events, longer delays and incomplete evidence are reported separately.
 Two signals propose investigation. The rest remain discovery candidates.
 Review daily peaks, held findings, proposed examples and flagged cases missed
 by the proposal. This threshold is experimental. It never caps the inbox.
-Select **Jump to shadow evaluation** under **Binary approvals & shadow**.
+Select **Jump to historical replay** under **Binary approvals & workload**.
 Compare the daily count of new cards against the target of fewer than 12.
 Expand a spike to compare the signal counts and collection types. These are
 estimates from recorded lifetimes. See [the replay rules](backlog-analysis.md#shadow-workload-in-report-version-3)

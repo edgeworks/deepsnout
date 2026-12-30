@@ -171,8 +171,17 @@ def make_finding(db, host, detector, context, ts, title, summary, evidence, prio
         evidence["binary_history"] = {
             "window_days": 28, "previous_event": prior.first_seen if prior else None,
             "previous_on_same_host": prior.host_id == host.id if prior else None}
-    finding = Finding(active_key=None if approval else active_key, binary_key=key,
-        state="expected" if approval else "new", closed=stamp if approval else None,
+    # Fail visible. The insight worker routes new leads in a separate transaction.
+    state = "expected" if approval else "new"
+    if detector == "DS-BEH-001" and host.namespace != "demo" and priority == "review" and not approval:
+        if stamp - ts > DAY:
+            # A late arrival must never absorb a subsequent timely observation.
+            state = "delayed"
+            evidence["triage"] = {"route": "delayed", "reason": "over_24h_late", "at": stamp}
+        else:
+            evidence["triage"] = {"route": "pending"}
+    finding = Finding(active_key=active_key if state == "new" else None, binary_key=key,
+        state=state, created=stamp, closed=None if state == "new" else stamp,
         host_id=host.id, detector=detector,
         context=context, title=title, summary=summary, priority=priority,
         first_seen=ts, last_seen=ts, evidence=evidence)

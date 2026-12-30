@@ -1,5 +1,16 @@
 # Architecture and invariants
 
+## Live promotion and legacy backlog (0.1.0a40)
+
+The detector writes new DS-BEH-001 candidates with a pending marker, keeping
+them visible until the insight worker commits a routing decision. Live and
+historical evaluation share the signal calculation. Routing uses one arrival
+day and the preceding 29 days of retained findings, including archived evidence.
+The extra day covers eligible delayed observations. After scoring, the worker
+locks affected findings in ID order and rechecks their state and marker.
+An analyst decision takes precedence. The separate hourly comparison snapshot
+does not make decisions. See [production routing](binary-review.md#production-routing).
+
 ## Binary review and promotion evaluation (0.1.0a33)
 
 [Schema v5](binary-review.md) adds a persistent finding context key and scoped
