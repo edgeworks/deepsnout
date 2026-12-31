@@ -430,6 +430,10 @@ def run_job(engine, config, job_id, client_factory=SplunkClient, guard=lambda: N
                 if source.config != snapshot["config"] or source.credential != snapshot["credential"]:
                     raise ValueError("Source configuration changed during job; retry with the new configuration")
             if records is not None:
+                # Store provenance separately from the event fingerprint. A blank
+                # ID distinguishes local imports from older, untagged observations.
+                for record in records:
+                    record.pointer["source_id"] = snapshot["id"] if snapshot else ""
                 ingest_clock = now()
                 ingest_started = time.monotonic()
                 if defer_analysis:

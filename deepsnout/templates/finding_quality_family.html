@@ -1,6 +1,7 @@
 {% extends 'base.html' %}
 {% block title %}Finding family &middot; DeepSnout{% endblock %}
 {% block content %}
+{% from '_splunk.html' import pivot %}
 <a class="back" href="/finding-quality">&larr; Finding quality</a>
 <header class="page-heading">
   <div>
@@ -63,7 +64,7 @@
   <table class="findings-table"><thead><tr><th>Last seen</th><th>Hostname</th><th>Parent</th><th>Process</th><th>Trigger</th></tr></thead><tbody>
   {% for item in rows %}{% set row=item.row %}
   <tr><td>{{ row.when }}</td>
-      <td><a href="/findings/{{ item.finding.id }}">{{ row.hostname }}</a></td>
+      <td><a href="/findings/{{ item.finding.id }}">{{ row.hostname }}</a> {{ pivot(event_links.get(item.finding.id), 'Splunk') }}</td>
       <td><code>{{ row.parent }}</code></td><td><code>{{ row.process }}</code></td>
       <td>{{ row.trigger }}</td></tr>
   {% else %}<tr><td colspan="5">No retained findings for this page. Check retention and refresh analysis.</td></tr>{% endfor %}
