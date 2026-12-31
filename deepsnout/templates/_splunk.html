@@ -1,0 +1,3 @@
+{% macro pivot(url, label='Search in Splunk', button=false) -%}
+{% if url %}<a{% if button %} class="button"{% endif %} href="{{ url }}" target="_blank" rel="noopener noreferrer">{{ label }} ↗</a>{% endif %}
+{%- endmacro %}

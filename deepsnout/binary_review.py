@@ -87,17 +87,30 @@ def _token(key, rows):
         for f, _ in rows])
 
 
-def review_page(db, key, page):
+class ReviewChanged(ValueError):
+    """The reviewed snapshot is no longer current. No decision was written."""
+
+
+def review_page(db, key, page, *, include_retained=False):
     summary = db.execute(select(Finding.id, Finding.state, Finding.priority,
                                Finding.occurrences, Finding.last_seen, Finding.host_id,
                                Finding.evidence["triage"].label("triage"))
                          .where(Finding.binary_key == key, Finding.state.in_(OPEN))
                          .order_by(Finding.id)).all()
-    if not summary:
+    if not summary and not include_retained:
         return None
-    members = db.execute(select(Finding, Host).join(Host)
-        .where(Finding.binary_key == key, Finding.state.in_(OPEN))
-        .order_by(Finding.last_seen.desc(), Finding.id).offset((page-1)*75).limit(75)).all()
+    # Once Phase 2 has routed the last open member, keep the original
+    # evidence reachable without offering an approval over closed rows.
+    query = select(Finding, Host).join(Host).where(Finding.binary_key == key)
+    if summary:
+        query = query.where(Finding.state.in_(OPEN))
+        total = len(summary)
+    else:
+        total = db.scalar(select(func.count()).where(Finding.binary_key == key))
+    if (page - 1) * 75 >= total:
+        page = 1
+    members = db.execute(query.order_by(Finding.last_seen.desc(), Finding.id)
+                         .offset((page-1)*75).limit(75)).all()
     if not members:
         return None
     first, host = members[0]
@@ -106,8 +119,8 @@ def review_page(db, key, page):
                                func.min(Finding.first_seen))
                         .where(Finding.binary_key == key, Finding.created >= now()-28*DAY)).one()
     return dict(key=key, scope=scope, members=members, page=page,
-                size=len(summary), hosts=len({f.host_id for f in summary}),
-                recent=recent, token=_token(key, [(f, None) for f in summary]),
+                size=len(summary), total=total, hosts=len({f.host_id for f in summary}),
+                recent=recent, token=_token(key, [(f, None) for f in summary]) if summary else None,
                 blocked=any(f.state != "new" or f.priority != "review" for f in summary))
 
 
@@ -142,7 +155,7 @@ def approve(db, key, token, actor, reason="", days=28, *, decision_id=None):
     policy = db.get(BinaryApproval, key, with_for_update=True) if days else None
     rows = db.execute(_open(key).with_for_update(of=Finding)).all()
     if not rows or _token(key, rows) != token:
-        raise ValueError("Membership or evidence changed. Reload the review.")
+        raise ReviewChanged("Membership or evidence changed. Reload the review.")
     for f, namespace in rows:
         if (f.state != "new" or f.priority != "review" or f.detector != "DS-BEH-001"
                 or binary_key(namespace, f.evidence) != key):

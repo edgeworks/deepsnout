@@ -1,4 +1,13 @@
-# Verification report - 0.1.0a40
+# Verification report - 0.1.0a41
+
+## Family refresh and browser searches
+
+Synthetic browser tests exercise the Phase 2 transition during review, changed
+membership, protected rows, stale pagination, fresh submission, and the retained
+read-only view. Source tests check administrator access, CSRF, link removal,
+legacy ambiguity, exact index and term constraints, URL encoding and time bounds.
+The tests inspect generated URLs locally. They do not log into a live Splunk
+deployment or verify site-specific field extraction, permissions or proxy paths.
 
 ## Phase 2 production routing
 

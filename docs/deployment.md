@@ -20,6 +20,41 @@ read permissions; they are not bind-mounted from the host checkout. A separate
 bootstrap admin secret is mounted only in the DB service; the application role is
 not a PostgreSQL superuser and cannot create other databases or roles.
 
+## Upgrade from a40
+
+Run from the existing a40 checkout with your proxy environment exported.
+This recreates the application services and leaves PostgreSQL, Caddy,
+volumes and Phase 2 routing in place. No migration or archive command.
+
+```bash
+git switch main &&
+git -c http.proxy="$HTTPS_PROXY" pull --ff-only origin main &&
+bash tools/upgrade-a41.sh
+```
+
+### Enable browser searches
+
+In **Sources**, enter the **Splunk Web base URL** for the appropriate source,
+for example `https://search.example.org:8000` or `https://portal.example.org/splunk`.
+Use the trusted analyst-facing HTTPS address before the locale and app path.
+Select **Save search links**. No source pause or token change is needed.
+Clear the value to disable links for that source.
+
+Open a known finding and compare the original event time and ProcessGuid.
+The link opens a new tab in the analyst's Splunk session. It searches the
+recorded index for the process GUID (or SHA-256) within two minutes of the
+sample event. A binary review also links to the shared SHA-256 over the
+displayed set's first to last event times across all pages, with the same
+margin. Results can include other uses of that hash and events referring
+to the process. Large time spans can be expensive. Check timestamp alignment,
+index permissions and retention if results are empty.
+
+Search URLs contain the index, time range and GUID or hash. These may appear
+in browser history, Splunk and proxy logs. No API credential or command line
+is put in the link. New polls record the originating source ID. Earlier
+evidence needs a unique matching namespace and configured index. New local
+imports, demo events and unresolved sources have no link.
+
 ## Upgrade from a39
 
 Use your existing schema 5 Compose project, .env, exported proxy variables,

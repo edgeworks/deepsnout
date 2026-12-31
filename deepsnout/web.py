@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
 from sqlalchemy import select, func, delete, or_
-from . import __version__, binary_review, promotion
+from . import __version__, binary_review, promotion, splunk_web
 from .db import BinaryApproval, uid
 from .config import Config, Policy
 from .db import (make_engine, initialize, transaction, User, LoginSession, Source,
@@ -395,7 +395,9 @@ def create_app(config=None):
             user = login_user(request, db)
             f = found(db, Finding, finding_id)
             history = db.scalars(select(Audit).where(Audit.target == finding_id).order_by(Audit.created.desc()).limit(30)).all()
-            return view(request, "finding.html", user=user, f=f, host=db.get(Host,f.host_id), history=history,
+            host = db.get(Host, f.host_id)
+            return view(request, "finding.html", user=user, f=f, host=host, history=history,
+                        event_links=splunk_web.event_links(splunk_web.destinations(db), [(f, host)]),
                         can_expect=f.detector in EXPECTABLE and f.state != "malicious")
 
     @app.post("/findings/{finding_id}/state")
@@ -535,28 +537,45 @@ def create_app(config=None):
                         decisions=decisions, older=older, history_page=history_page,
                         page=page, more=len(rules)>50, shadow=shadow.value if shadow else None)
 
+    # Read the token, member page and display counts from one PostgreSQL
+    # snapshot without blocking routing or ingestion.
+    review_engine = (engine.execution_options(isolation_level="REPEATABLE READ")
+                     if engine.dialect.name == "postgresql" else engine)
+
+    def show_binary(request, key, page, *, changed=False, days=28, reason=""):
+        with transaction(review_engine) as db:
+            user = login_user(request, db)
+            decision = binary_notice(request, db, user)
+            report = binary_review.review_page(db, key, page, include_retained=True)
+            if decision and (not report or not report["size"]):
+                return RedirectResponse("/?decision=" + decision["id"], 303)
+            if not report:
+                raise HTTPException(404, "Binary review not found")
+            links = splunk_web.destinations(db)
+            searches = splunk_web.binary_searches(db, links, report)
+            return view(request, "binary_review.html", user=user, decision=decision,
+                        changed=changed, days_selected=days, reason=reason,
+                        page_reset=page != report["page"], searches=searches,
+                        event_links=splunk_web.event_links(links, report["members"]), **report)
+
     @app.get("/binary-reviews/{key}")
     def binary_detail(request: Request, key: str, page: int = 1):
-        with transaction(engine) as db:
-            user = login_user(request, db)
-            report = binary_review.review_page(db, key, max(1, page))
-            decision = binary_notice(request, db, user)
-            if not report:
-                if decision:
-                    return RedirectResponse("/?decision=" + decision["id"], 303)
-                raise HTTPException(404, "No open members on this page")
-            return view(request, "binary_review.html", user=user, decision=decision, **report)
+        return show_binary(request, key, max(1, page))
 
     @app.post("/binary-reviews/{key}/approve")
     async def binary_approve(request: Request, key: str):
         form = await form_data(request)
-        with transaction(engine) as db:
-            user = login_user(request, db, {"admin", "analyst"})
-            decision_id = uid()
-            binary_review.approve(db, key, str(form.get("token", "")), user.username,
-                                  str(form.get("reason", "")), int(str(form.get("days", "28"))),
-                                  decision_id=decision_id)
-            next_key = binary_review.next_review(db, key)
+        try:
+            with transaction(engine) as db:
+                user = login_user(request, db, {"admin", "analyst"})
+                decision_id = uid()
+                reason, days = str(form.get("reason", "")), int(str(form.get("days", "28")))
+                binary_review.approve(db, key, str(form.get("token", "")), user.username,
+                                      reason, days, decision_id=decision_id)
+                next_key = binary_review.next_review(db, key)
+        except binary_review.ReviewChanged:
+            # Release approval locks and discard the old ORM snapshot first.
+            return show_binary(request, key, 1, changed=True, days=days, reason=reason)
         destination = "/binary-reviews/" + next_key if next_key else "/"
         return RedirectResponse(destination + "?decision=" + decision_id, 303)
 
@@ -631,6 +650,7 @@ def create_app(config=None):
             return view(
                 request, "finding_quality_family.html", user=user,
                 report=report, family=family, rows=rows,
+                event_links=splunk_web.event_links(splunk_web.destinations(db), matches),
                 page=page, page_size=page_size,
                 has_previous=page > 1,
                 has_next=page*page_size < len(ids),
@@ -787,7 +807,8 @@ def create_app(config=None):
             for row in rows:
                 state=db.get(State,"splunk_tuning:"+row.id)
                 tunings[row.id]=dict(state.value) if state and isinstance(state.value,dict) else {}
-            return view(request,"sources.html",user=user,rows=rows,source=source,values=values,tunings=tunings)
+            return view(request,"sources.html",user=user,rows=rows,source=source,values=values,tunings=tunings,
+                        web_urls=splunk_web.settings(db))
 
     @app.post("/sources/save")
     async def save_source(request: Request):
@@ -817,6 +838,17 @@ def create_app(config=None):
             if form.get("reset_cursor"): source.checkpoint=None
             db.flush(); audit(db,user.username,"source.saved",source.id,"Credentials omitted from audit")
         return RedirectResponse("/sources",303)
+
+    @app.post("/sources/{source_id}/web-url")
+    async def save_splunk_web(request: Request, source_id: str):
+        form = await form_data(request)
+        with transaction(engine) as db:
+            user = login_user(request, db, {"admin"})
+            source = found(db, Source, source_id)
+            url = splunk_web.validate_base(str(form.get("web_url", "")))
+            set_state(db, splunk_web.PREFIX + source.id, url)
+            audit(db, user.username, "source.web_url", source.id, "Enabled" if url else "Disabled")
+        return RedirectResponse("/sources", 303)
 
     @app.post("/sources/{source_id}/{action}")
     async def source_action(request: Request,source_id: str,action: str):
