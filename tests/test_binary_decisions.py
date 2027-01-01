@@ -22,7 +22,7 @@ def submit(browser, key, **fields):
     return post(browser, url + "/approve", token=token, **fields)
 
 
-def test_one_click_next_group_and_last_review(browser, engine):
+def test_one_click_returns_to_inbox_even_with_another_family(browser, engine):
     with transaction(engine) as db:
         key = add(db).binary_key
         add(db, "other.exe")
@@ -35,7 +35,8 @@ def test_one_click_next_group_and_last_review(browser, engine):
     response = submit(browser, key)
     assert response.status_code == 303
     url = response.headers["location"]
-    assert url.startswith("/binary-reviews/" + second + "?decision=")
+    assert url.startswith("/?decision=")
+    assert "/binary-reviews/" + second in browser.get(url).text
     assert "Undo approval" in browser.get(url).text
     with transaction(engine) as db:
         rule = db.get(BinaryApproval, key)

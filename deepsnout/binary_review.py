@@ -5,6 +5,7 @@ from sqlalchemy import case, func, select
 
 from .db import Audit, BinaryApproval, Finding, Host, audit, now, set_state, uid
 from .normalize import command_features, digest
+from .inbox import PAGE_SIZE, card_order, page_for
 
 DAY = 86400
 FLAGS = frozenset(command_features("", ""))
@@ -53,7 +54,7 @@ def review_identity(*, at_creation=False):
     return case((grouped, Finding.binary_key), else_=Finding.id)
 
 
-def inbox_groups(db, query, page):
+def inbox_groups(db, query, page, order="priority"):
     """Partition before pagination. Protected rows always get their own card."""
     group = review_identity()
     promoted = Finding.evidence["triage"]["route"].as_string() == "promoted"
@@ -69,8 +70,9 @@ def inbox_groups(db, query, page):
     total = db.scalar(select(func.count()).select_from(grouped))
     cards = db.execute(select(Finding, Host, grouped.c.members, grouped.c.hosts, grouped.c.latest)
         .join(Host, Host.id == Finding.host_id).join(grouped, func.coalesce(grouped.c.promoted, grouped.c.representative) == Finding.id)
-        .order_by(grouped.c.urgent.desc(), grouped.c.promoted.is_not(None).desc(), grouped.c.latest.desc(), Finding.id)
-        .offset((page-1)*30).limit(30)).all()
+        .order_by(*card_order(order, grouped.c.latest, Finding.id,
+                              grouped.c.urgent.desc(), grouped.c.promoted.is_not(None).desc()))
+        .offset((page_for(page, total)-1)*PAGE_SIZE).limit(PAGE_SIZE)).all()
     return total, cards
 
 
@@ -122,18 +124,6 @@ def review_page(db, key, page, *, include_retained=False):
                 size=len(summary), total=total, hosts=len({f.host_id for f in summary}),
                 recent=recent, token=_token(key, [(f, None) for f in summary]) if summary else None,
                 blocked=any(f.state != "new" or f.priority != "review" for f in summary))
-
-
-def next_review(db, previous):
-    """First remaining multi-member binary card in inbox order, excluding blocked groups."""
-    eligible = ((Finding.state == "new") & (Finding.priority == "review")
-                & (Finding.detector == "DS-BEH-001"))
-    return db.scalar(select(Finding.binary_key)
-        .where(Finding.binary_key != previous, Finding.state.in_(OPEN),
-               ~Finding.binary_key.in_(select(BinaryApproval.key).where(BinaryApproval.expires > now())))
-        .group_by(Finding.binary_key)
-        .having(func.count() > 1, func.sum(case((eligible, 0), else_=1)) == 0)
-        .order_by(func.max(Finding.last_seen).desc(), func.min(Finding.id)).limit(1))
 
 
 def lock_context(db, key, *, shared=False):

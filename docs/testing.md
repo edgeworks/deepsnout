@@ -1,4 +1,13 @@
-# Verification report - 0.1.0a41
+# Verification report - 0.1.0a42
+
+## Analyst inbox workflow
+
+Synthetic HTTP tests follow rendered card, preview, decision and Undo links.
+They check optional notes and audit records, active and final states, roles,
+CSRF, invalid input, independent browser tabs, family pagination, stale
+approvals, disappearing pages and sorting before pagination. A promoted
+representative with an older timestamp tests that family sorting follows
+the most recent member. These tests do not measure analyst throughput.
 
 ## Family refresh and browser searches
 
