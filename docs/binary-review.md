@@ -1,4 +1,4 @@
-# Binary reviews and Phase 2 · v0.1.0a40
+# Binary reviews and Phase 2 · v0.1.0a42
 
 ## Production routing
 
@@ -105,6 +105,23 @@ review count with the underlying Findings table. Inspect individual members
 before applying any decision. After the insight worker runs, open **Binary
 approvals & shadow**. A stale snapshot can indicate worker pressure.
 
+## Working through the inbox
+
+**Priority first** preserves the original order. **Newest first** and
+**Oldest first** use the card’s last-seen timestamp across all matching cards,
+including high-priority ones. A family uses its most recent member. Identical
+timestamps have a stable ID tie-breaker.
+
+Review links carry the state filter, endpoint search, ordering and page in
+the URL. Each tab keeps its own view, including on reload. Choose **Reset**
+for the default inbox. If a decision removes the last item on a page, the
+inbox shows the nearest remaining page.
+
+**Resolved**, scoped expectations and binary approvals return to that inbox.
+**New**, **Investigating** and **Malicious** stay open on the evidence page.
+Investigation notes and scoped expectation reasons are optional. The audit
+history still records the actor, action and time.
+
 ## What changes in the inbox
 
 - The default open view groups eligible findings by namespace, SHA-256, parent
@@ -124,15 +141,15 @@ approvals & shadow**. A stale snapshot can indicate worker pressure.
 - Analysts and administrators can mark the reviewed set expected. The server
   rechecks scope, membership, state and occurrence counts. It rejects a stale
   preview or a group containing protected findings. The reason is optional
-  (up to 500 characters). One click approves all pages and opens the most recent
-  remaining eligible multi-member group, or the inbox when none remain.
+  (up to 500 characters). Approval applies to every page and returns to the
+  filtered inbox. Undo is available there.
 - The default includes matching arrivals for 28 days from approval, including
   delayed observations processed in that window. Choose 7 days, 14 days or
   reviewed findings only to narrow it. New filenames and endpoints can match
   the same binary key. Matches remain searchable in Expected and do not extend
   expiry. Investigating or malicious dispositions revoke the matching rule.
 - **Undo approval** is available after approval and in **Binary approvals &
-  shadow → Approval history**. It stops that decision's rule and reopens its
+  workload → Approval history**. It stops that decision's rule and reopens its
   retained original and automatic findings, including after revocation or
   expiry. Later analyst changes and replacement rules are preserved. When
   two rows share a launch context, each remains reviewable and one receives

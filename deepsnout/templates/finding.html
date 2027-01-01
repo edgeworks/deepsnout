@@ -1,9 +1,9 @@
 {% extends 'base.html' %}{% block title %}Finding &middot; DeepSnout{% endblock %}{% block content %}
 {% from '_splunk.html' import pivot %}
-<a class="back" href="/">&larr; Investigation inbox</a><header class="page-heading"><div><div class="card-meta"><span class="badge {{ f.priority }}">{{ f.priority|capitalize }}</span><span>{{ f.detector }}</span>{% if host.namespace=='demo' %}<span class="badge demo">SYNTHETIC DEMO</span>{% endif %}<span>{{ f.state|capitalize }}</span></div><h1>{{ f.title }}</h1><p>{{ f.summary }}</p></div>
+<a class="back" href="{{ nav.url() }}">&larr; Investigation inbox</a><header class="page-heading"><div><div class="card-meta"><span class="badge {{ f.priority }}">{{ f.priority|capitalize }}</span><span>{{ f.detector }}</span>{% if host.namespace=='demo' %}<span class="badge demo">SYNTHETIC DEMO</span>{% endif %}<span>{{ f.state|capitalize }}</span></div><h1>{{ f.title }}</h1><p>{{ f.summary }}</p></div>
 <div class="actions">
   {% if f.binary_key and f.state in ('new','investigating','malicious') %}
-    <a class="button" href="/binary-reviews/{{ f.binary_key }}">Review family</a>
+    <a class="button" href="/binary-reviews/{{ f.binary_key }}{{ nav.review_query() }}">Review family</a>
   {% endif %}
   {{ pivot(event_links.get(f.id), button=true) }}
   <a class="button" href="/findings/{{ f.id }}/export">Export evidence</a>
@@ -47,6 +47,20 @@ members of one currently discovered comparison cohort used this same relationshi
 <p class="muted">{{ e.environment.uncertainty }}</p>
 {% endif %}{% endif %}</section>
 <details class="panel"><summary>Evidence snapshot and source references</summary><pre>{{ f.evidence|pretty }}</pre></details>
-<section class="panel"><h2>Investigation history</h2>{% for entry in history %}<div class="audit-line"><strong>{{ entry.actor }} &middot; {{ entry.action }}</strong><small>{{ entry.created|utc }}</small><p>{{ entry.detail }}</p></div>{% else %}<p class="muted">No analyst decisions yet.</p>{% endfor %}</section></div>
+<section class="panel"><h2>Investigation history</h2>{% for entry in history %}<div class="audit-line"><strong>{{ entry.actor }} &middot; {{ entry.action }}</strong><small>{{ entry.created|utc }}</small>{% if entry.detail %}<p>{{ entry.detail }}</p>{% endif %}</div>{% else %}<p class="muted">No analyst decisions yet.</p>{% endfor %}</section></div>
 <aside><section class="panel"><h3>Endpoint</h3><a href="/endpoints/{{ host.id }}">{{ host.name }}</a><p class="muted">{{ host.cohort }} &middot; {{ host.namespace }}</p><dl><dt>First observed</dt><dd>{{ f.first_seen|utc }}</dd><dt>Most recent</dt><dd>{{ f.last_seen|utc }}</dd><dt>Supporting observations</dt><dd>{{ f.occurrences }} (do not add to priority)</dd></dl></section>
-{% if user.role in ['admin','analyst'] %}<section class="panel"><h3>Make a decision</h3><form method="post" action="/findings/{{ f.id }}/state"><input type="hidden" name="csrf" value="{{ csrf }}"><label>State<select name="state">{% for s in ['investigating','resolved','malicious','new'] %}<option value="{{ s }}">{{ s|capitalize }}</option>{% endfor %}</select></label><label>Investigation note<textarea name="reason" required minlength="5" maxlength="2000" rows="4" placeholder="What explains this behavior?"></textarea></label><button class="primary">Save decision</button></form>{% if can_expect %}<hr><a class="button" href="/findings/{{ f.id }}/expect">Preview scoped expectation</a><p class="muted">No global file or directory allowlist.</p>{% endif %}</section>{% endif %}</aside></div>{% endblock %}
+{% if user.role in ['admin','analyst'] %}
+<section class="panel">
+  <h3>Make a decision</h3>
+  <form method="post" action="/findings/{{ f.id }}/state{{ nav.review_query() }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>State<select name="state">
+      {% for s in ['investigating','resolved','malicious','new'] %}<option value="{{ s }}">{{ s|capitalize }}</option>{% endfor %}
+    </select></label>
+    <label>Investigation note (optional)<textarea name="reason" maxlength="2000" rows="4" placeholder="What explains this behavior?"></textarea></label>
+    <button class="primary">Save decision</button>
+  </form>
+  {% if can_expect %}<hr><a class="button" href="/findings/{{ f.id }}/expect{{ nav.review_query() }}">Preview scoped expectation</a>
+    <p class="muted">No global file or directory allowlist.</p>{% endif %}
+</section>
+{% endif %}</aside></div>{% endblock %}

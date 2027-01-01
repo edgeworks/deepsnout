@@ -305,7 +305,8 @@ share one network-finding context, not independent scores. This can combine
 separate episodes within an unresolved context; finer episode segmentation is
 future work. Open findings are never auto-closed by normality or age.
 
-Expectations require exact endpoint/detector/context, owner, reason and expiry.
+Scoped expectations require an exact endpoint, detector, context, owner and expiry.
+Analysts may add a reason.
 They do not delete observations. DS-EXEC-001 has no automatic expectation mechanism;
 confirmed-malicious findings cannot directly become expected. Network expectations
 scope app/location, not a destination allowlist. Detected shifts and analyst-marked

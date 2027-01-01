@@ -6,9 +6,16 @@ DeepSnout turns existing endpoint telemetry into explainable investigation
 findings. It compares recent behavior with local history and suitable application
 peers rather than ranking computers by lifetime counts of rare hashes or IPs.
 
-**Status: 0.1.0a41, experimental local-first pilot.** Not a validated EDR, a SIEM, a
+**Status: 0.1.0a42, experimental local-first pilot.** Not a validated EDR, a SIEM, a
 production-capacity promise, or a probability-of-compromise model. Start with a
 limited source and known examples. See [the exact verification boundary](docs/testing.md).
+
+## Upgrade to v0.1.0a42
+
+From a41, use the [proxy-aware web update](docs/deployment.md#upgrade-from-a41).
+Resolving a finding or marking it expected returns you to your filtered inbox.
+Investigation notes and scoped expectation reasons are optional. Choose
+**Oldest first** or **Newest first** to sort by the timestamp on each card.
 
 ## Upgrade to v0.1.0a41
 
@@ -52,7 +59,7 @@ The [version 3 export](docs/backlog-analysis.md) includes only aggregate counts.
 From a35, follow the [proxy-aware binary review update](docs/binary-review.md).
 Recreate web and the four analysis workers together. Schema 5 stays unchanged.
 Binary reviews now accept an optional note, default to 28 days of matching
-arrivals and advance to the next eligible group. Undo is available for new
+arrivals. Undo is available for new
 decisions, including retained automatic matches. Existing rules keep their
 original expiry and can still be revoked.
 

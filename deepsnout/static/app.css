@@ -26,3 +26,4 @@
 .binary-action button{min-height:42px}
 .decision-notice{align-items:center;margin-bottom:18px}
 .decision-notice span{flex:1 1 300px}
+.inbox-toolbar{flex-wrap:wrap}

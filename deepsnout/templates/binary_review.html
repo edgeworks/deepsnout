@@ -2,7 +2,7 @@
 {% block content %}
 {% from '_splunk.html' import pivot %}
 {% include 'binary_notice.html' %}
-<a class="back" href="/">&larr; Investigation inbox</a>
+<a class="back" href="{{ nav.url() }}">&larr; Investigation inbox</a>
 <header class="page-heading"><div>
   <p class="eyebrow">BINARY REVIEW · DS-BEH-001</p>
   <h1>{{ scope.parent }} · {{ scope.location }}</h1>
@@ -26,14 +26,14 @@
   <h2>Review all {{ size }} findings across {{ hosts }} endpoints</h2>
   <p>Includes every page. Matching arrivals can include new filenames, endpoints and delayed events.
      They must share the hash, parent name, location class, namespace and trigger above, with no positive command flags.</p>
-  <form class="binary-action" method="post" action="/binary-reviews/{{ key }}/approve">
+  <form class="binary-action" method="post" action="/binary-reviews/{{ key }}/approve{{ nav.review_query() }}">
     <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="token" value="{{ token }}">
     <label>Scope<select name="days">
       <option value="0"{% if days_selected == 0 %} selected{% endif %}>Reviewed findings only</option>
       {% for days in [7,14,28] %}<option value="{{ days }}"{% if days == days_selected %} selected{% endif %}>Also expect matching arrivals for {{ days }} days</option>{% endfor %}
     </select></label>
     <label>Review reason (optional)<input name="reason" maxlength="500" value="{{ reason }}"></label>
-    <button class="primary">Mark {{ size }} expected &amp; continue &rarr;</button>
+    <button class="primary">Mark {{ size }} expected &amp; return to inbox</button>
   </form>
 </section>
 {% endif %}
@@ -41,9 +41,9 @@
   <h2>Member evidence</h2>
   <div class="table-wrap"><table><thead><tr><th>Last seen</th><th>Endpoint</th><th>Image</th><th>Occurrences</th><th>State</th>{% if event_links %}<th>Source</th>{% endif %}</tr></thead><tbody>
   {% for f,h in members %}
-    <tr><td>{{ f.last_seen|utc }}</td><td>{{ h.name }}</td><td><a href="/findings/{{ f.id }}">{{ f.evidence.process.image or f.evidence.process.app }}</a></td><td>{{ f.occurrences }}</td><td>{{ f.state }}{% include '_route.html' %}</td>{% if event_links %}<td>{{ pivot(event_links.get(f.id), 'Splunk') }}</td>{% endif %}</tr>
+    <tr><td>{{ f.last_seen|utc }}</td><td>{{ h.name }}</td><td><a href="/findings/{{ f.id }}{{ nav.review_query() }}">{{ f.evidence.process.image or f.evidence.process.app }}</a></td><td>{{ f.occurrences }}</td><td>{{ f.state }}{% include '_route.html' %}</td>{% if event_links %}<td>{{ pivot(event_links.get(f.id), 'Splunk') }}</td>{% endif %}</tr>
   {% endfor %}
   </tbody></table></div>
-  <div class="pagination">{% if page>1 %}<a href="/binary-reviews/{{ key }}?page={{ page-1 }}">&larr; Previous</a>{% endif %}<span>Page {{ page }}</span>{% if page*75<total %}<a href="/binary-reviews/{{ key }}?page={{ page+1 }}">Next &rarr;</a>{% endif %}</div>
+  <div class="pagination">{% if page>1 %}<a href="/binary-reviews/{{ key }}{{ nav.review_query(page-1) }}">&larr; Previous</a>{% endif %}<span>Page {{ page }}</span>{% if page*75<total %}<a href="/binary-reviews/{{ key }}{{ nav.review_query(page+1) }}">Next &rarr;</a>{% endif %}</div>
 </section>
 {% endblock %}

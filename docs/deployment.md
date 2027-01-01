@@ -20,6 +20,20 @@ read permissions; they are not bind-mounted from the host checkout. A separate
 bootstrap admin secret is mounted only in the DB service; the application role is
 not a PostgreSQL superuser and cannot create other databases or roles.
 
+## Upgrade from a41
+
+Run in the existing Compose checkout with HTTP_PROXY, HTTPS_PROXY and NO_PROXY
+exported. The script verifies the image version and recreates only the web
+service. Workers can keep running. No migration or archive step is needed.
+
+```bash
+git switch main &&
+git -c http.proxy="$HTTPS_PROXY" pull --ff-only origin main &&
+bash tools/upgrade-a42.sh
+```
+
+Reload the inbox once after the update so that review links carry your filters.
+
 ## Upgrade from a40
 
 Run from the existing a40 checkout with your proxy environment exported.

@@ -27,6 +27,7 @@ from .worker import enqueue
 from .pipeline import queue_alerts, queued_metrics, retry_failed_batch
 from .operations import Timings, dashboard_state, exact_counts, recent_batches, retained_counts
 from .engine import EXPECTABLE
+from .inbox import InboxView, PAGE_SIZE, STATES, card_order
 from .finding_table import finding_csv, finding_table_row
 from .finding_quality import (finding_quality_state, metrics_from_snapshot,
                               family_expectations, review_family, revoke_family)
@@ -226,7 +227,9 @@ def create_app(config=None):
                 return entries[0]
 
     @app.get("/")
-    def inbox(request: Request, status: str = "open", q: str = "", page: int = 1):
+    def inbox(request: Request):
+        nav = InboxView.read(request.query_params, listing=True)
+        status, q = nav.status, nav.q
         with transaction(engine) as db:
             user = login_user(request, db)
             query = select(Finding, Host).join(Host)
@@ -237,37 +240,37 @@ def create_app(config=None):
             elif status != "all":
                 query = query.where(Finding.state == status)
             if q:
-                query = query.where(Host.name.ilike("%" + q[:100] + "%"))
-            page = max(1, page)
+                query = query.where(Host.name.ilike("%" + q + "%"))
             grouped = status == "open" and not q
             if grouped:
-                total, rows = binary_review.inbox_groups(db, query, page)
+                total, rows = binary_review.inbox_groups(db, query, nav.page, nav.order)
+                nav = nav.clamp(total)
             else:
                 total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
-                rows = [(f, h, 1, 1, f.last_seen) for f, h in db.execute(query.order_by(
-                    (Finding.priority == "high").desc(), Finding.last_seen.desc(), Finding.id)
-                    .offset((page-1)*30).limit(30))]
+                nav = nav.clamp(total)
+                ordering = card_order(nav.order, Finding.last_seen, Finding.id,
+                                      (Finding.priority == "high").desc())
+                rows = [(f, h, 1, 1, f.last_seen) for f, h in db.execute(query.order_by(*ordering)
+                        .offset((nav.page-1)*PAGE_SIZE).limit(PAGE_SIZE))]
             counts = {"open": db.scalar(select(func.count()).select_from(Finding).where(Finding.active_key.is_not(None))),
                 "endpoints": db.scalar(select(func.count()).select_from(Host)),
                 "sources": db.scalar(select(func.count()).select_from(Source).where(Source.enabled.is_(True)))}
             routing = db.get(State, promotion.STATUS)
             return view(request, "inbox.html", routing=routing.value if routing else None,
                         decision=binary_notice(request, db, user),
-                        user=user, rows=rows, counts=counts, grouped=grouped, total=total, status=status, q=q, page=max(1,page))
+                        user=user, rows=rows, counts=counts, grouped=grouped, total=total,
+                        nav=nav, states=STATES, status=status, q=q, page=nav.page, page_size=PAGE_SIZE)
 
     # This read-only view is intentionally before /findings/{finding_id}.
     # Starlette matches routes in definition order; otherwise "table" becomes an ID.
     TABLE_PAGE_SIZE = 100
     CSV_EXPORT_LIMIT = 10000
-    TABLE_STATES = ("open", "new", "investigating", "malicious",
-                    "promoted", "held", "pending", "discovery", "delayed", "archived",
-                    "resolved", "expected", "all")
     TABLE_CATEGORIES = ("all", "rare_application", "rare_launch_relationship")
     TABLE_SORTS = ("when", "detector", "hostname", "parent", "process", "trigger")
 
     def _table_filters(status, detector, category, q, sort, order):
         return {
-            "status": status if status in TABLE_STATES else "open",
+            "status": status if status in STATES else "open",
             "detector": str(detector)[:64],
             "category": category if category in TABLE_CATEGORIES else "all",
             "q": str(q).strip()[:120],
@@ -396,7 +399,8 @@ def create_app(config=None):
             f = found(db, Finding, finding_id)
             history = db.scalars(select(Audit).where(Audit.target == finding_id).order_by(Audit.created.desc()).limit(30)).all()
             host = db.get(Host, f.host_id)
-            return view(request, "finding.html", user=user, f=f, host=host, history=history,
+            return view(request, "finding.html", nav=InboxView.read(request.query_params),
+                        user=user, f=f, host=host, history=history,
                         event_links=splunk_web.event_links(splunk_web.destinations(db), [(f, host)]),
                         can_expect=f.detector in EXPECTABLE and f.state != "malicious")
 
@@ -404,8 +408,8 @@ def create_app(config=None):
     async def update_finding(request: Request, finding_id: str):
         form = await form_data(request)
         state, reason = str(form.get("state","")), str(form.get("reason","")).strip()[:2000]
-        if state not in {"new","investigating","resolved","malicious"} or len(reason)<5:
-            raise ValueError("Select a valid state and add a short investigation note")
+        if state not in {"new","investigating","resolved","malicious"}:
+            raise ValueError("Select a valid finding state")
         with transaction(engine) as db:
             user = login_user(request, db, {"admin","analyst"})
             # Lock in the same order as Undo and automatic matches.
@@ -430,7 +434,10 @@ def create_app(config=None):
                         Window.start>=f.first_seen-3600, Window.start<=f.last_seen)):
                     w.reference_ok=False
             audit(db,user.username,"finding."+state,f.id,reason)
-        return RedirectResponse("/findings/"+finding_id,303)
+        nav = InboxView.read(request.query_params)
+        if state == "resolved":
+            return RedirectResponse(nav.url(), 303)
+        return RedirectResponse("/findings/" + finding_id + nav.review_query(), 303)
 
     @app.get("/findings/{finding_id}/expect")
     def expectation_preview(request: Request, finding_id: str):
@@ -441,14 +448,15 @@ def create_app(config=None):
                 raise HTTPException(400,"Expectation not allowed for this finding")
             matches=db.scalar(select(func.count()).select_from(Finding).where(
                 Finding.host_id==f.host_id,Finding.detector==f.detector,Finding.context==f.context))
-            return view(request,"expect.html",user=user,f=f,host=db.get(Host,f.host_id),matches=matches)
+            return view(request, "expect.html", nav=InboxView.read(request.query_params),
+                        user=user, f=f, host=db.get(Host, f.host_id), matches=matches)
 
     @app.post("/findings/{finding_id}/expect")
     async def add_expectation(request: Request, finding_id: str):
         form=await form_data(request)
         days,reason=int(str(form.get("days","30"))),str(form.get("reason","")).strip()[:2000]
-        if not 1<=days<=90 or len(reason)<10:
-            raise ValueError("Use 1-90 days and an explanation of at least 10 characters")
+        if not 1<=days<=90:
+            raise ValueError("Use 1-90 days")
         with transaction(engine) as db:
             user=login_user(request,db,{"admin","analyst"})
             f = db.get(Finding, finding_id, with_for_update=True)
@@ -461,7 +469,7 @@ def create_app(config=None):
             binary_review.detach(f)
             f.state,f.active_key,f.closed="expected",None,now()
             audit(db,user.username,"finding.expected",f.id,reason)
-        return RedirectResponse("/expectations",303)
+        return RedirectResponse(InboxView.read(request.query_params).url(), 303)
 
     @app.get("/expectations")
     def expectations(request: Request):
@@ -545,15 +553,16 @@ def create_app(config=None):
     def show_binary(request, key, page, *, changed=False, days=28, reason=""):
         with transaction(review_engine) as db:
             user = login_user(request, db)
+            nav = InboxView.read(request.query_params)
             decision = binary_notice(request, db, user)
             report = binary_review.review_page(db, key, page, include_retained=True)
             if decision and (not report or not report["size"]):
-                return RedirectResponse("/?decision=" + decision["id"], 303)
+                return RedirectResponse(nav.url(decision=decision["id"]), 303)
             if not report:
                 raise HTTPException(404, "Binary review not found")
             links = splunk_web.destinations(db)
             searches = splunk_web.binary_searches(db, links, report)
-            return view(request, "binary_review.html", user=user, decision=decision,
+            return view(request, "binary_review.html", user=user, decision=decision, nav=nav,
                         changed=changed, days_selected=days, reason=reason,
                         page_reset=page != report["page"], searches=searches,
                         event_links=splunk_web.event_links(links, report["members"]), **report)
@@ -572,12 +581,10 @@ def create_app(config=None):
                 reason, days = str(form.get("reason", "")), int(str(form.get("days", "28")))
                 binary_review.approve(db, key, str(form.get("token", "")), user.username,
                                       reason, days, decision_id=decision_id)
-                next_key = binary_review.next_review(db, key)
         except binary_review.ReviewChanged:
             # Release approval locks and discard the old ORM snapshot first.
             return show_binary(request, key, 1, changed=True, days=days, reason=reason)
-        destination = "/binary-reviews/" + next_key if next_key else "/"
-        return RedirectResponse(destination + "?decision=" + decision_id, 303)
+        return RedirectResponse(InboxView.read(request.query_params).url(decision=decision_id), 303)
 
     @app.post("/binary-decisions/{decision_id}/undo")
     async def binary_undo(request: Request, decision_id: str):
@@ -585,7 +592,7 @@ def create_app(config=None):
         with transaction(engine) as db:
             user = login_user(request, db, {"admin", "analyst"})
             binary_review.undo(db, decision_id, user.username)
-        return RedirectResponse("/?decision=" + decision_id, 303)
+        return RedirectResponse(InboxView.read(request.query_params).url(decision=decision_id), 303)
 
     @app.post("/binary-reviews/{key}/revoke")
     async def binary_revoke(request: Request, key: str):
